@@ -1,0 +1,76 @@
+# Release images of the fork, built from source, linux/amd64:
+#
+#   target operator -> ghcr.io/aursu/minio/operator
+#   target sidecar  -> ghcr.io/aursu/minio/operator-sidecar
+#
+#   docker build -f Dockerfile.release --target operator \
+#     --build-arg RELEASE=v7.1.1-aursu.1 -t <tag> .
+#
+# Upstream built both with goreleaser from ./Dockerfile and
+# ./sidecar/Dockerfile, on unpinned ubi9 images and Go 1.23. Here the Go
+# toolchain and both base images are pinned by digest, and the binaries
+# carry the same version variables goreleaser set (pkg.Version,
+# pkg.ReleaseTag, pkg.CommitID, pkg.ShortCommitID, pkg.ReleaseTime).
+# fork/notes/02-release-images.md.
+
+FROM quay.io/rockylinux/rockylinux:9.9-minimal@sha256:96aef88435673089451d3ca68780d3f68936f19a03b15b685bff54e55b6ef3a5 AS ca
+
+FROM golang:1.27.4@sha256:205c7636d74e0ffbe3d007162df7d74f859f5a8c8322dfb9f907977686c126cf AS build
+
+# v<upstream version>-aursu.<N>; empty = development build
+ARG RELEASE=""
+# full commit and its time, passed by the workflow (the build context has no .git)
+ARG COMMIT=""
+ARG COMMIT_TIME=""
+
+ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=linux GOARCH=amd64
+
+WORKDIR /src
+COPY . .
+
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    set -eu; \
+    version="${RELEASE#v}"; tag="${RELEASE}"; \
+    [ -n "$RELEASE" ] || { version="(dev)"; tag="(no tag)"; }; \
+    short="$(printf '%.8s' "$COMMIT")"; \
+    for module in operator sidecar; do \
+        pkg=github.com/minio/operator/pkg; dir=.; main=./cmd/operator; out=minio-operator; \
+        if [ "$module" = sidecar ]; then \
+            pkg=github.com/minio/operator/sidecar/pkg; dir=sidecar; main=./cmd/sidecar; out=minio-operator-sidecar; \
+        fi; \
+        ( cd "$dir" && go build -trimpath -ldflags "-s -w \
+            -X '$pkg.Version=$version' -X '$pkg.ReleaseTag=$tag' \
+            -X '$pkg.CommitID=$COMMIT' -X '$pkg.ShortCommitID=$short' \
+            -X '$pkg.ReleaseTime=$COMMIT_TIME'" -o "/out/$out" "$main" ); \
+        "/out/$out" --version; \
+    done
+
+COPY --from=ca /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem /out/tls-ca-bundle.pem
+
+FROM quay.io/rockylinux/rockylinux:9-ubi-micro@sha256:223e4ec87e98351ed4af2bc63c1f09a19332af2f6419b89f5a5e03aa4ead4208 AS base
+
+ARG RELEASE=""
+
+LABEL vendor="aursu/operator" \
+      version="${RELEASE}" \
+      release="${RELEASE}" \
+      org.opencontainers.image.source="https://github.com/aursu/operator" \
+      org.opencontainers.image.licenses="AGPL-3.0-only" \
+      org.opencontainers.image.version="${RELEASE}"
+
+COPY --from=build /out/tls-ca-bundle.pem /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem
+COPY CREDITS /licenses/CREDITS
+COPY LICENSE /licenses/LICENSE
+
+FROM base AS sidecar
+LABEL name="MinIO Operator sidecar" \
+      summary="Sidecar and init container of MinIO Tenant pods (aursu fork): builds the tenant configuration."
+COPY --from=build /out/minio-operator-sidecar /minio-operator-sidecar
+ENTRYPOINT ["/minio-operator-sidecar"]
+
+FROM base AS operator
+LABEL name="MinIO Operator" \
+      summary="MinIO Operator for Kubernetes (aursu fork)."
+COPY --from=build /out/minio-operator /minio-operator
+ENTRYPOINT ["/minio-operator"]
