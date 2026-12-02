@@ -377,7 +377,11 @@ export TEST="value"
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			tt.args.tenant.EnsureDefaults()
-			if got, _, _ := GetFullTenantConfig(tt.args.tenant, tt.args.configSecret); got != tt.want {
+			got, _, _, err := GetFullTenantConfig(tt.args.tenant, tt.args.configSecret, nil)
+			if err != nil {
+				t.Fatalf("GetFullTenantConfig() error = %v", err)
+			}
+			if got != tt.want {
 				t.Errorf("GetFullTenantConfig() = `%v`, want `%v`", got, tt.want)
 			}
 		})

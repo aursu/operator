@@ -28,6 +28,7 @@ import (
 
 	miniov2 "github.com/minio/operator/pkg/apis/minio.min.io/v2"
 	operatorClientset "github.com/minio/operator/pkg/client/clientset/versioned"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
 	"k8s.io/klog/v2"
@@ -73,7 +74,17 @@ func Validate(tenantName string) {
 		panic(err)
 	}
 
-	fileContents, rootUserFound, rootPwdFound := configuration.GetFullTenantConfig(tenant, configSecret)
+	getSecret := func(name string) (*corev1.Secret, error) {
+		return kubeClient.CoreV1().Secrets(namespace).Get(ctx, name, metav1.GetOptions{})
+	}
+	fileContents, rootUserFound, rootPwdFound, err := configuration.GetFullTenantConfig(tenant, configSecret, getSecret)
+	if err != nil {
+		// A variable whose value cannot be resolved must not reach MinIO as an empty
+		// value: stop here, the pod does not start until the reference resolves.
+		log.Println(err)
+		log.Println("MinIO won't start")
+		os.Exit(1)
+	}
 
 	if !rootUserFound || !rootPwdFound {
 		log.Println("Missing root credentials in the configuration.")

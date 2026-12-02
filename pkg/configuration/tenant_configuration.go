@@ -31,8 +31,78 @@ const (
 	bucketDNSEnv = "MINIO_DNS_WEBHOOK_ENDPOINT"
 )
 
-// GetFullTenantConfig returns the full configuration for the tenant considering the secret and the tenant spec
-func GetFullTenantConfig(tenant *miniov2.Tenant, configSecret *corev1.Secret) (string, bool, bool) {
+// SecretGetter returns the Secret of the tenant's namespace with the given name.
+type SecretGetter func(name string) (*corev1.Secret, error)
+
+// ResolveEnvVars returns env with every valueFrom.secretKeyRef replaced by the value it
+// names, so that the variable can be written into config.env. Plain values are kept as
+// they are. A reference to a missing Secret or key is an error, unless the reference is
+// optional: then the variable is left out, as Kubernetes does for a container. Any other
+// valueFrom source (configMapKeyRef, fieldRef, resourceFieldRef) is an error: it cannot be
+// resolved for config.env, and writing an empty value instead would start MinIO with it.
+func ResolveEnvVars(env []corev1.EnvVar, getSecret SecretGetter) ([]corev1.EnvVar, error) {
+	resolved := make([]corev1.EnvVar, 0, len(env))
+	secrets := map[string]*corev1.Secret{}
+	for _, e := range env {
+		if e.ValueFrom == nil {
+			resolved = append(resolved, e)
+			continue
+		}
+		ref := e.ValueFrom.SecretKeyRef
+		if ref == nil {
+			return nil, fmt.Errorf("tenant env %s: only valueFrom.secretKeyRef is supported", e.Name)
+		}
+		if getSecret == nil {
+			return nil, fmt.Errorf("tenant env %s: no secret source to resolve secret %q", e.Name, ref.Name)
+		}
+		optional := ref.Optional != nil && *ref.Optional
+		secret, seen := secrets[ref.Name]
+		if !seen {
+			var err error
+			secret, err = getSecret(ref.Name)
+			if err != nil {
+				if optional {
+					continue
+				}
+				return nil, fmt.Errorf("tenant env %s: secret %q: %w", e.Name, ref.Name, err)
+			}
+			secrets[ref.Name] = secret
+		}
+		value, ok := secret.Data[ref.Key]
+		if !ok {
+			if optional {
+				continue
+			}
+			return nil, fmt.Errorf("tenant env %s: secret %q has no key %q", e.Name, ref.Name, ref.Key)
+		}
+		resolved = append(resolved, corev1.EnvVar{Name: e.Name, Value: string(value)})
+	}
+	return resolved, nil
+}
+
+// ReferencedSecrets returns the names of the Secrets the tenant's env refers to through
+// valueFrom.secretKeyRef.
+func ReferencedSecrets(tenant *miniov2.Tenant) map[string]struct{} {
+	names := map[string]struct{}{}
+	for _, e := range tenant.GetEnvVars() {
+		if e.ValueFrom != nil && e.ValueFrom.SecretKeyRef != nil {
+			names[e.ValueFrom.SecretKeyRef.Name] = struct{}{}
+		}
+	}
+	return names
+}
+
+// GetFullTenantConfig returns the full configuration for the tenant considering the secret and the tenant spec.
+// Variables of tenant.spec.env that take their value from a Secret are resolved with getSecret
+// (see ResolveEnvVars); an error means config.env cannot be built and must not be written.
+func GetFullTenantConfig(tenant *miniov2.Tenant, configSecret *corev1.Secret, getSecret SecretGetter) (string, bool, bool, error) {
+	env, err := ResolveEnvVars(tenant.GetEnvVars(), getSecret)
+	if err != nil {
+		return "", false, false, err
+	}
+	resolvedTenant := tenant.DeepCopy()
+	resolvedTenant.Spec.Env = env
+
 	seededVars := parseConfEnvSecret(configSecret)
 	rootUserFound := false
 	rootPwdFound := false
@@ -50,9 +120,9 @@ func GetFullTenantConfig(tenant *miniov2.Tenant, configSecret *corev1.Secret) (s
 			rootPwdFound = true
 		}
 	}
-	compiledConfig := buildTenantEnvs(tenant, seededVars)
+	compiledConfig := buildTenantEnvs(resolvedTenant, seededVars)
 	configurationFileContent := envVarsToFileContent(compiledConfig)
-	return configurationFileContent, rootUserFound, rootPwdFound
+	return configurationFileContent, rootUserFound, rootPwdFound, nil
 }
 
 func parseConfEnvSecret(secret *corev1.Secret) map[string]corev1.EnvVar {
