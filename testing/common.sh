@@ -73,6 +73,7 @@ try() { "$@" || die "cannot $*"; }
 # Prints why a Tenant's pods are not ready: the scripts' waits only say
 # "timed out".
 function print_tenant_diagnostics() {
+  local pod
   echo "#### Tenant diagnostics: namespace $1, pods $2"
   kubectl -n "$1" get tenants -o wide
   kubectl -n "$1" get pods -o wide
@@ -1022,4 +1023,194 @@ function port_forward() {
   echo 'start - wait for port-forward to be completed'
   sleep 15
   echo 'end - wait for port-forward to be completed'
+}
+
+# usage: wait_config_env_value <namespace> <pod> <variable> <value>
+# Waits until the pod's config.env exports the variable with the value. The
+# file is read with cat (the server image has no grep) and searched here.
+function wait_config_env_value() {
+  local namespace=$1 pod=$2 variable=$3 value=$4 content="" line=""
+  for _ in $(seq 1 60); do
+    content=$(kubectl -n "$namespace" exec "$pod" -c minio -- cat /tmp/minio/config.env 2>&1 || true)
+    line=$(printf '%s\n' "$content" | grep "^export ${variable}=" || true)
+    if [ "$line" = "export ${variable}=\"${value}\"" ]; then
+      echo "config.env of $pod: $variable = $value"
+      return 0
+    fi
+    sleep 2
+  done
+  echo "config.env of $pod: '${line}', expected the value '${value}'"
+  echo "last read of config.env (variable names only):"
+  printf '%s\n' "$content" | sed -E 's/=.*/=.../'
+  die "config.env of $pod does not carry $variable"
+}
+
+# usage: point_env_reference <namespace> <tenant> <variable> <secret>
+# Points the tenant env variable's secretKeyRef at another Secret.
+function point_env_reference() {
+  local namespace=$1 tenant=$2 variable=$3 secret=$4 index
+  index=$(kubectl -n "$namespace" get tenant "$tenant" -o json | jq --arg v "$variable" '.spec.env | map(.name) | index($v)')
+  try kubectl -n "$namespace" patch tenant "$tenant" --type=json -p "[{\"op\":\"replace\",\"path\":\"/spec/env/${index}/valueFrom/secretKeyRef/name\",\"value\":\"${secret}\"}]"
+}
+
+# usage: wait_sidecar_refusal <namespace> <pod> <secret>
+# Waits until the pod's sidecar has refused to rebuild config.env because
+# the Secret is missing.
+function wait_sidecar_refusal() {
+  local namespace=$1 pod=$2 secret=$3
+  for _ in $(seq 1 60); do
+    if kubectl -n "$namespace" logs "$pod" -c sidecar | grep -q "secret \"${secret}\""; then
+      echo "the sidecar of $pod refused the reference to ${secret}"
+      return 0
+    fi
+    sleep 2
+  done
+  die "the sidecar of $pod did not refuse the reference to ${secret}"
+}
+
+# usage: wait_init_container_failure <namespace> <pod> <tenant>
+# Waits until the pod's init container has exited with status 1.
+function wait_init_container_failure() {
+  local namespace=$1 pod=$2 tenant=$3 codes=""
+  for _ in $(seq 1 90); do
+    codes=$(kubectl -n "$namespace" get pod "$pod" -o jsonpath='{.status.initContainerStatuses[0].lastState.terminated.exitCode} {.status.initContainerStatuses[0].state.terminated.exitCode}' 2>/dev/null || true)
+    if [[ " $codes " == *" 1 "* ]]; then
+      echo "the init container of $pod exited with status 1"
+      return 0
+    fi
+    sleep 2
+  done
+  print_tenant_diagnostics "$namespace" "v1.min.io/tenant=$tenant"
+  die "the init container of $pod did not exit with status 1 (exit codes: '${codes}')"
+}
+
+# usage: tenant_resource_version <namespace> <tenant>
+function tenant_resource_version() {
+  kubectl -n "$1" get tenant "$2" -o jsonpath='{.metadata.resourceVersion}'
+}
+
+# usage: wait_tenant_settled <namespace> <tenant>
+# Waits until the Tenant's resourceVersion has not changed for 20 seconds:
+# the Operator has finished updating it after a change.
+function wait_tenant_settled() {
+  local namespace=$1 tenant=$2 last current quiet=0
+  last=$(tenant_resource_version "$namespace" "$tenant")
+  for _ in $(seq 1 90); do
+    sleep 2
+    current=$(tenant_resource_version "$namespace" "$tenant")
+    if [ "$current" = "$last" ]; then
+      quiet=$((quiet + 2))
+      [ "$quiet" -lt 20 ] || return 0
+    else
+      last=$current
+      quiet=0
+    fi
+  done
+  die "Tenant $tenant kept changing for three minutes"
+}
+
+# usage: check_secret_creation_reaches_pods <namespace> <tenant> <variable> <pod>...
+# Points the variable at a Secret that does not exist yet, waits until every
+# sidecar has refused it and the Tenant has settled, then creates the Secret.
+# Passes only if every pod got the value while the Tenant's resourceVersion
+# stayed the same: then nothing but the Secret's creation can have brought
+# it (a Tenant update makes every sidecar rebuild config.env as well). A
+# Tenant update during the wait makes the attempt inconclusive; three are
+# tried.
+function check_secret_creation_reaches_pods() {
+  local namespace=$1 tenant=$2 variable=$3 attempt secret value before after pod arrived
+  shift 3
+  for attempt in 1 2 3; do
+    secret="env-valuefrom-later-${attempt}"
+    value="later-value-${attempt}"
+    point_env_reference "$namespace" "$tenant" "$variable" "$secret"
+    for pod in "$@"; do
+      wait_sidecar_refusal "$namespace" "$pod" "$secret"
+    done
+    wait_tenant_settled "$namespace" "$tenant"
+    before=$(tenant_resource_version "$namespace" "$tenant")
+    try kubectl -n "$namespace" create secret generic "$secret" --from-literal=value="$value"
+    arrived=yes
+    for pod in "$@"; do
+      config_env_value_within "$namespace" "$pod" "$variable" "$value" 60 || arrived=no
+    done
+    after=$(tenant_resource_version "$namespace" "$tenant")
+    if [ "$before" != "$after" ]; then
+      echo "attempt ${attempt}: the Tenant changed (${before} -> ${after}) while waiting; inconclusive"
+      continue
+    fi
+    if [ "$arrived" = yes ]; then
+      echo "attempt ${attempt}: the Secret's creation alone brought the value to $*"
+      return 0
+    fi
+    die "the value of ${secret}, created after the reference, did not reach every running pod"
+  done
+  die "three attempts were inconclusive: the Tenant changed during each"
+}
+
+# usage: config_env_value_within <namespace> <pod> <variable> <value> <seconds>
+# Returns 0 if the pod's config.env exports the variable with the value
+# within the given time, 1 otherwise.
+function config_env_value_within() {
+  local namespace=$1 pod=$2 variable=$3 value=$4 seconds=$5 content
+  for _ in $(seq 1 $((seconds / 2))); do
+    content=$(kubectl -n "$namespace" exec "$pod" -c minio -- cat /tmp/minio/config.env 2>&1 || true)
+    if printf '%s\n' "$content" | grep -qx "export ${variable}=\"${value}\""; then
+      echo "config.env of $pod: $variable = $value"
+      return 0
+    fi
+    sleep 2
+  done
+  echo "config.env of $pod: no $variable = $value after ${seconds}s"
+  return 1
+}
+
+# usage: check_tenant_env_valuefrom <namespace> <tenant>
+# A tenant env variable taken from a Secret (valueFrom.secretKeyRef):
+#   1. its value reaches config.env;
+#   2. a changed Secret is written again;
+#   3. a reference to a missing Secret keeps the last good config.env;
+#   4. running pods get the value once that Secret is created, while the
+#      Tenant stays unchanged (see check_secret_creation_reaches_pods);
+#   5. a new pod stops in its init container while its reference cannot be
+#      resolved, and starts once the Secret exists.
+function check_tenant_env_valuefrom() {
+  local namespace=$1 tenant=$2 variable=TEST_ENV_VALUEFROM
+  local first="$2-pool-0-0" second="$2-pool-0-1"
+  echo "check_tenant_env_valuefrom():"
+
+  echo "* 1. the value of a Secret reaches config.env"
+  try kubectl -n "$namespace" create secret generic env-valuefrom --from-literal=value=first-value
+  try kubectl -n "$namespace" patch tenant "$tenant" --type=json -p "[{\"op\":\"add\",\"path\":\"/spec/env/-\",\"value\":{\"name\":\"${variable}\",\"valueFrom\":{\"secretKeyRef\":{\"name\":\"env-valuefrom\",\"key\":\"value\"}}}}]"
+  wait_config_env_value "$namespace" "$first" "$variable" first-value
+
+  echo "* 2. a changed Secret is written again"
+  kubectl -n "$namespace" create secret generic env-valuefrom --from-literal=value=second-value --dry-run=client -o yaml | try kubectl apply -f -
+  wait_config_env_value "$namespace" "$first" "$variable" second-value
+  wait_config_env_value "$namespace" "$second" "$variable" second-value
+
+  echo "* 3. a reference to a missing Secret keeps the last good config.env"
+  point_env_reference "$namespace" "$tenant" "$variable" env-valuefrom-absent
+  wait_sidecar_refusal "$namespace" "$first" env-valuefrom-absent
+  wait_sidecar_refusal "$namespace" "$second" env-valuefrom-absent
+  wait_config_env_value "$namespace" "$first" "$variable" second-value
+
+  echo "* 4. running pods get the value of the Secret created after the reference"
+  check_secret_creation_reaches_pods "$namespace" "$tenant" "$variable" "$first" "$second"
+
+  echo "* 5. a new pod stops in its init container until the Secret exists"
+  point_env_reference "$namespace" "$tenant" "$variable" env-valuefrom-missing
+  wait_sidecar_refusal "$namespace" "$first" env-valuefrom-missing
+  try kubectl -n "$namespace" delete pod "$first" --wait=true
+  wait_init_container_failure "$namespace" "$first" "$tenant"
+  kubectl -n "$namespace" logs "$first" -c validate-arguments --previous 2>/dev/null | grep "$variable" ||
+    kubectl -n "$namespace" logs "$first" -c validate-arguments | grep "$variable" ||
+    die "the init container's log does not name $variable"
+  try kubectl -n "$namespace" create secret generic env-valuefrom-missing --from-literal=value=fourth-value
+  if ! kubectl -n "$namespace" wait --for=condition=ready pod "$first" --timeout=360s; then
+    print_tenant_diagnostics "$namespace" "v1.min.io/tenant=$tenant"
+    die "$first did not start after the Secret was created"
+  fi
+  wait_config_env_value "$namespace" "$first" "$variable" fourth-value
+  echo "check_tenant_env_valuefrom(): passed"
 }

@@ -31,6 +31,8 @@ function main() {
 
     check_tenant_status tenant-lite myminio
 
+    check_tenant_env_valuefrom tenant-lite myminio
+
     destroy_kind
 }
 

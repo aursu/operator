@@ -161,7 +161,7 @@ func NewSideCarController(kubeClient *kubernetes.Clientset, controllerClient *cl
 				// Two different versions of the same Tenant will always have different RVs.
 				return
 			}
-			c.regenCfgWithTenant(newTenant)
+			c.regenCfgWithTenant(newTenant.DeepCopy())
 		},
 	})
 	if err != nil {
@@ -169,22 +169,33 @@ func NewSideCarController(kubeClient *kubernetes.Clientset, controllerClient *cl
 		return nil
 	}
 
-	_, err = secretInformer.Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
-		UpdateFunc: func(oldObj, newObj interface{}) {
-			oldSecret := oldObj.(*corev1.Secret)
-			// ignore anything that is not what we want
-			if oldSecret.Name != secretName {
+	_, err = secretInformer.Informer().AddEventHandler(cache.ResourceEventHandlerDetailedFuncs{
+		// A Secret created after the tenant referred to it (External Secrets, for
+		// one, creates it later): running pods must get its value too. Secrets
+		// listed at start-up are skipped; the init container built config.env
+		// from them already.
+		AddFunc: func(obj interface{}, isInInitialList bool) {
+			if isInInitialList {
 				return
 			}
-			log.Printf("Config secret '%s' sync", secretName)
+			c.regenCfgForReferencedSecret(obj.(*corev1.Secret).Name)
+		},
+		UpdateFunc: func(oldObj, newObj interface{}) {
+			oldSecret := oldObj.(*corev1.Secret)
 			newSecret := newObj.(*corev1.Secret)
 			if newSecret.ResourceVersion == oldSecret.ResourceVersion {
 				// Periodic resync will send update events for all known Tenants.
 				// Two different versions of the same Tenant will always have different RVs.
 				return
 			}
-
-			c.regenCfgWithSecret(newSecret)
+			if oldSecret.Name == secretName {
+				log.Printf("Config secret '%s' sync", secretName)
+				c.regenCfgWithSecret(newSecret)
+				return
+			}
+			// A Secret that a tenant.spec.env variable takes its value from: config.env
+			// carries the value, so it is rebuilt. MinIO reads config.env when it starts.
+			c.regenCfgForReferencedSecret(newSecret.Name)
 		},
 	})
 	if err != nil {
@@ -205,18 +216,7 @@ func (c *Controller) regenCfgWithTenant(tenant *v2.Tenant) {
 		return
 	}
 
-	fileContents, rootUserFound, rootPwdFound := configuration.GetFullTenantConfig(tenant, configSecret)
-
-	if !rootUserFound || !rootPwdFound {
-		log.Println("Missing root credentials in the configuration.")
-		log.Println("MinIO won't start")
-		os.Exit(1)
-	}
-
-	err = os.WriteFile(v2.CfgFile, []byte(fileContents), 0o644)
-	if err != nil {
-		log.Println(err)
-	}
+	c.writeConfig(tenant, configSecret)
 }
 
 func (c *Controller) regenCfgWithSecret(configSecret *corev1.Secret) {
@@ -226,9 +226,40 @@ func (c *Controller) regenCfgWithSecret(configSecret *corev1.Secret) {
 		log.Println("could not get secret", err)
 		return
 	}
+	tenant = tenant.DeepCopy()
 	tenant.EnsureDefaults()
 
-	fileContents, rootUserFound, rootPwdFound := configuration.GetFullTenantConfig(tenant, configSecret)
+	c.writeConfig(tenant, configSecret)
+}
+
+// regenCfgForReferencedSecret rebuilds config.env when the Secret secretName is one that
+// tenant.spec.env takes a value from.
+func (c *Controller) regenCfgForReferencedSecret(secretName string) {
+	tenant, err := c.tenantInformer.Lister().Tenants(c.namespace).Get(c.tenantName)
+	if err != nil {
+		log.Println("could not get tenant", err)
+		return
+	}
+	if _, ok := configuration.ReferencedSecrets(tenant)[secretName]; !ok {
+		return
+	}
+	log.Printf("Secret '%s' referenced by the tenant env changed", secretName)
+	c.regenCfgWithTenant(tenant.DeepCopy())
+}
+
+// writeConfig builds config.env from the tenant and its configuration secret and writes it.
+// When a tenant env reference cannot be resolved the file is not written: MinIO keeps the
+// last good configuration, and the init container stops a new pod (validator).
+func (c *Controller) writeConfig(tenant *v2.Tenant, configSecret *corev1.Secret) {
+	getSecret := func(name string) (*corev1.Secret, error) {
+		return c.secretInformer.Lister().Secrets(c.namespace).Get(name)
+	}
+	fileContents, rootUserFound, rootPwdFound, err := configuration.GetFullTenantConfig(tenant, configSecret, getSecret)
+	if err != nil {
+		log.Println(err)
+		log.Println("config.env not updated")
+		return
+	}
 
 	if !rootUserFound || !rootPwdFound {
 		log.Println("Missing root credentials in the configuration.")
