@@ -1019,11 +1019,13 @@ function port_forward() {
 }
 
 # usage: wait_config_env_value <namespace> <pod> <variable> <value>
-# Waits until the pod's config.env exports the variable with the value.
+# Waits until the pod's config.env exports the variable with the value. The
+# file is read with cat (the server image has no grep) and searched here.
 function wait_config_env_value() {
-  local namespace=$1 pod=$2 variable=$3 value=$4 line="" attempt
+  local namespace=$1 pod=$2 variable=$3 value=$4 content="" line="" attempt
   for attempt in $(seq 1 60); do
-    line=$(kubectl -n "$namespace" exec "$pod" -c minio -- grep "^export ${variable}=" /tmp/minio/config.env 2>/dev/null || true)
+    content=$(kubectl -n "$namespace" exec "$pod" -c minio -- cat /tmp/minio/config.env 2>&1 || true)
+    line=$(printf '%s\n' "$content" | grep "^export ${variable}=" || true)
     if [ "$line" = "export ${variable}=\"${value}\"" ]; then
       echo "config.env of $pod: $variable = $value"
       return 0
@@ -1031,6 +1033,8 @@ function wait_config_env_value() {
     sleep 2
   done
   echo "config.env of $pod: '${line}', expected the value '${value}'"
+  echo "last read of config.env (variable names only):"
+  printf '%s\n' "$content" | sed -E 's/=.*/=.../'
   die "config.env of $pod does not carry $variable"
 }
 
