@@ -60,6 +60,22 @@ upgrade and hotfix tests still failed with only "timed out" in the log):
   jobs have: the script waits up to 20 minutes for the Tenant, so the job
   was cancelled before the script could report anything.
 
+Second run (diagnostics on): upgrade and hotfix passed; policy-binding
+and KES failed. In policy-binding, three of four pool pods ran; on the
+fourth node the sidecar's init container could not reach the API server
+(`dial tcp 10.96.0.1:443: i/o timeout`, four attempts over four minutes)
+and the upstream validator panics on that. KES: the Operator never set
+the Tenant's status in ten minutes (no diagnostics there yet). Not the
+images, not this fork's code: a node of the Kind cluster without a route
+to the API service. The tests also started while the nodes were
+`NotReady`. Hence:
+
+- `setup_kind` waits for every node to be Ready and every `kube-system`
+  pod to be Ready before it returns.
+- The diagnostics add the nodes, the `kube-system` pods and kube-proxy's
+  logs; `check_tenant_status` prints them when the Tenant gets no status
+  either (`wait_resource_status` exits, so it runs in a subshell).
+
 Not changed: `install_minio`, `install_mc`, `install-mc.sh`,
 `setup_testbed` and the decommission scripts still download from
 `dl.min.io`; no CI job uses them. `testing/tenant-logs` and

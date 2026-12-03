@@ -82,6 +82,10 @@ function print_tenant_diagnostics() {
   done
   echo "#### operator logs"
   kubectl -n minio-operator logs deployment/minio-operator --tail=100
+  echo "#### nodes and kube-system"
+  kubectl get nodes -o wide
+  kubectl -n kube-system get pods -o wide
+  kubectl -n kube-system logs -l k8s-app=kube-proxy --prefix --tail=30
 }
 
 # usage: apply_with_test_images <kustomization-dir>
@@ -104,6 +108,10 @@ function setup_kind() {
   else
     try kind create cluster --config "${SCRIPT_DIR}/kind-config.yaml"
   fi
+  # kind returns while the nodes are still NotReady; wait for them and for
+  # the system pods (kube-proxy, CNI, DNS) before the tests use the cluster.
+  try kubectl wait --for=condition=Ready nodes --all --timeout=180s
+  try kubectl -n kube-system wait --for=condition=Ready pods --all --timeout=180s
   echo "Kind is ready"
   try kubectl get nodes
 }
@@ -745,7 +753,12 @@ function check_tenant_status() {
     value=$3
   fi
 
-  wait_resource_status $1 Tenant $2 600
+  # wait_resource_status exits on a timeout; the subshell keeps the script
+  # alive to print why.
+  if ! (wait_resource_status $1 Tenant $2 600); then
+    print_tenant_diagnostics "$1" "v1.min.io/tenant=$2"
+    die "tenant $2 in $1 got no status"
+  fi
 
   wait_for_resource $1 $value $key
 
