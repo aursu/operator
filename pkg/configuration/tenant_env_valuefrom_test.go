@@ -24,12 +24,16 @@ import (
 
 	miniov2 "github.com/minio/operator/pkg/apis/minio.min.io/v2"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
-var errSecretNotFound = errors.New("not found")
+// errUnreadable stands for any failure to read a Secret other than its absence.
+var errUnreadable = errors.New("connection refused")
 
-// fakeSecrets returns a SecretGetter over the given secrets and counts the lookups.
+// fakeSecrets returns a SecretGetter over the given secrets and counts the lookups. An
+// absent secret is NotFound, as from the API or a lister; "unreadable" fails otherwise.
 func fakeSecrets(calls *int, secrets ...*corev1.Secret) SecretGetter {
 	byName := map[string]*corev1.Secret{}
 	for _, s := range secrets {
@@ -40,7 +44,10 @@ func fakeSecrets(calls *int, secrets ...*corev1.Secret) SecretGetter {
 		if s, ok := byName[name]; ok {
 			return s, nil
 		}
-		return nil, errSecretNotFound
+		if name == "unreadable" {
+			return nil, errUnreadable
+		}
+		return nil, apierrors.NewNotFound(schema.GroupResource{Resource: "secrets"}, name)
 	}
 }
 
@@ -58,7 +65,10 @@ func secretRef(name, secret, key string, optional bool) corev1.EnvVar {
 func TestResolveEnvVars(t *testing.T) {
 	oidc := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: "oidc"},
-		Data:       map[string][]byte{"client-secret": []byte("s3cr3t"), "client-id": []byte("minio")},
+		Data: map[string][]byte{
+			"client-secret": []byte("s3cr3t"), "client-id": []byte("minio"),
+			"pem": []byte("-----BEGIN KEY-----\nAAAA\n-----END KEY-----"), "crlf": []byte("a\r"),
+		},
 	}
 	tests := []struct {
 		name      string
@@ -84,7 +94,7 @@ func TestResolveEnvVars(t *testing.T) {
 			name:      "missing secret is an error",
 			env:       []corev1.EnvVar{secretRef("SECRET", "absent", "client-secret", false)},
 			getSecret: true,
-			wantErr:   `tenant env SECRET: secret "absent": not found`,
+			wantErr:   `tenant env SECRET: secret "absent": secrets "absent" not found`,
 			wantCalls: 1,
 		},
 		{
@@ -100,6 +110,32 @@ func TestResolveEnvVars(t *testing.T) {
 			getSecret: true,
 			want:      []corev1.EnvVar{{Name: "A", Value: "1"}},
 			wantCalls: 1,
+		},
+		{
+			name:      "optional reference to a secret that cannot be read is an error",
+			env:       []corev1.EnvVar{secretRef("SECRET", "unreadable", "k", true)},
+			getSecret: true,
+			wantErr:   `tenant env SECRET: secret "unreadable": connection refused`,
+			wantCalls: 1,
+		},
+		{
+			name:      "a secret value with a line feed is an error",
+			env:       []corev1.EnvVar{secretRef("KEY", "oidc", "pem", false)},
+			getSecret: true,
+			wantErr:   `tenant env KEY: secret "oidc" key "pem": the value has a line break, which config.env cannot carry`,
+			wantCalls: 1,
+		},
+		{
+			name:      "a secret value with a carriage return is an error",
+			env:       []corev1.EnvVar{secretRef("KEY", "oidc", "crlf", false)},
+			getSecret: true,
+			wantErr:   `tenant env KEY: secret "oidc" key "crlf": the value has a line break, which config.env cannot carry`,
+			wantCalls: 1,
+		},
+		{
+			name:    "a plain value with a line break is an error",
+			env:     []corev1.EnvVar{{Name: "A", Value: "1\n2"}},
+			wantErr: "tenant env A: the value has a line break, which config.env cannot carry",
 		},
 		{
 			name:      "optional reference to a missing key leaves the variable out",

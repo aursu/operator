@@ -25,6 +25,7 @@ import (
 	"github.com/minio/operator/pkg/common"
 	"github.com/minio/operator/pkg/resources/statefulsets"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
 const (
@@ -37,14 +38,19 @@ type SecretGetter func(name string) (*corev1.Secret, error)
 // ResolveEnvVars returns env with every valueFrom.secretKeyRef replaced by the value it
 // names, so that the variable can be written into config.env. Plain values are kept as
 // they are. A reference to a missing Secret or key is an error, unless the reference is
-// optional: then the variable is left out, as Kubernetes does for a container. Any other
-// valueFrom source (configMapKeyRef, fieldRef, resourceFieldRef) is an error: it cannot be
-// resolved for config.env, and writing an empty value instead would start MinIO with it.
+// optional: then the variable is left out, as Kubernetes does for a container. Only a
+// Secret that does not exist counts as missing; any other failure to read it is an error.
+// Any other valueFrom source (configMapKeyRef, fieldRef, resourceFieldRef) is an error: it
+// cannot be resolved for config.env, and writing an empty value instead would start MinIO
+// with it. A value with a line break is an error too: MinIO reads config.env line by line.
 func ResolveEnvVars(env []corev1.EnvVar, getSecret SecretGetter) ([]corev1.EnvVar, error) {
 	resolved := make([]corev1.EnvVar, 0, len(env))
 	secrets := map[string]*corev1.Secret{}
 	for _, e := range env {
 		if e.ValueFrom == nil {
+			if hasLineBreak(e.Value) {
+				return nil, fmt.Errorf("tenant env %s: the value has a line break, which config.env cannot carry", e.Name)
+			}
 			resolved = append(resolved, e)
 			continue
 		}
@@ -61,7 +67,7 @@ func ResolveEnvVars(env []corev1.EnvVar, getSecret SecretGetter) ([]corev1.EnvVa
 			var err error
 			secret, err = getSecret(ref.Name)
 			if err != nil {
-				if optional {
+				if optional && apierrors.IsNotFound(err) {
 					continue
 				}
 				return nil, fmt.Errorf("tenant env %s: secret %q: %w", e.Name, ref.Name, err)
@@ -75,9 +81,17 @@ func ResolveEnvVars(env []corev1.EnvVar, getSecret SecretGetter) ([]corev1.EnvVa
 			}
 			return nil, fmt.Errorf("tenant env %s: secret %q has no key %q", e.Name, ref.Name, ref.Key)
 		}
+		if hasLineBreak(string(value)) {
+			return nil, fmt.Errorf("tenant env %s: secret %q key %q: the value has a line break, which config.env cannot carry", e.Name, ref.Name, ref.Key)
+		}
 		resolved = append(resolved, corev1.EnvVar{Name: e.Name, Value: string(value)})
 	}
 	return resolved, nil
+}
+
+// hasLineBreak reports whether a value would break a line of config.env.
+func hasLineBreak(value string) bool {
+	return strings.ContainsAny(value, "\r\n")
 }
 
 // ReferencedSecrets returns the names of the Secrets the tenant's env refers to through
