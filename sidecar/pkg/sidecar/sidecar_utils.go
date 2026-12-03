@@ -22,9 +22,11 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/minio/operator/pkg/configuration"
+	"github.com/minio/operator/sidecar/pkg/common"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -130,6 +132,8 @@ type Controller struct {
 	ws                 *http.Server
 	probeServer        *http.Server
 	sidecar            *http.Server
+	// configMu serialises rebuildConfig (see there).
+	configMu sync.Mutex
 }
 
 // NewSideCarController returns an instance of Controller with the provided clients
@@ -161,7 +165,7 @@ func NewSideCarController(kubeClient *kubernetes.Clientset, controllerClient *cl
 				// Two different versions of the same Tenant will always have different RVs.
 				return
 			}
-			c.regenCfgWithTenant(newTenant.DeepCopy())
+			c.rebuildConfig()
 		},
 	})
 	if err != nil {
@@ -190,7 +194,7 @@ func NewSideCarController(kubeClient *kubernetes.Clientset, controllerClient *cl
 			}
 			if oldSecret.Name == secretName {
 				log.Printf("Config secret '%s' sync", secretName)
-				c.regenCfgWithSecret(newSecret)
+				c.rebuildConfig()
 				return
 			}
 			// A Secret that a tenant.spec.env variable takes its value from: config.env
@@ -206,32 +210,6 @@ func NewSideCarController(kubeClient *kubernetes.Clientset, controllerClient *cl
 	return c
 }
 
-func (c *Controller) regenCfgWithTenant(tenant *v2.Tenant) {
-	// get the tenant secret
-	tenant.EnsureDefaults()
-
-	configSecret, err := c.secretInformer.Lister().Secrets(c.namespace).Get(tenant.Spec.Configuration.Name)
-	if err != nil {
-		log.Println("could not get secret", err)
-		return
-	}
-
-	c.writeConfig(tenant, configSecret)
-}
-
-func (c *Controller) regenCfgWithSecret(configSecret *corev1.Secret) {
-	// get the tenant
-	tenant, err := c.tenantInformer.Lister().Tenants(c.namespace).Get(c.tenantName)
-	if err != nil {
-		log.Println("could not get secret", err)
-		return
-	}
-	tenant = tenant.DeepCopy()
-	tenant.EnsureDefaults()
-
-	c.writeConfig(tenant, configSecret)
-}
-
 // regenCfgForReferencedSecret rebuilds config.env when the Secret secretName is one that
 // tenant.spec.env takes a value from.
 func (c *Controller) regenCfgForReferencedSecret(secretName string) {
@@ -244,17 +222,36 @@ func (c *Controller) regenCfgForReferencedSecret(secretName string) {
 		return
 	}
 	log.Printf("Secret '%s' referenced by the tenant env changed", secretName)
-	c.regenCfgWithTenant(tenant.DeepCopy())
+	c.rebuildConfig()
 }
 
-// writeConfig builds config.env from the tenant and its configuration secret and writes it.
+// rebuildConfig builds config.env from the tenant and its configuration secret and writes it.
+// Both are read from the informers' caches under configMu: the tenant and the Secret
+// informers call it from their own goroutines, and an informer updates its cache before it
+// calls a handler, so the file written last is built from the newest state of both.
 // When a tenant env reference cannot be resolved the file is not written: MinIO keeps the
 // last good configuration, and the init container stops a new pod (validator).
-func (c *Controller) writeConfig(tenant *v2.Tenant, configSecret *corev1.Secret) {
-	getSecret := func(name string) (*corev1.Secret, error) {
-		return c.secretInformer.Lister().Secrets(c.namespace).Get(name)
+func (c *Controller) rebuildConfig() {
+	c.configMu.Lock()
+	defer c.configMu.Unlock()
+
+	tenant, err := c.tenantInformer.Lister().Tenants(c.namespace).Get(c.tenantName)
+	if err != nil {
+		log.Println("could not get tenant", err)
+		return
 	}
-	fileContents, rootUserFound, rootPwdFound, err := configuration.GetFullTenantConfig(tenant, configSecret, getSecret)
+	// The cache's object is shared: EnsureDefaults works on a copy.
+	tenant = tenant.DeepCopy()
+	tenant.EnsureDefaults()
+
+	secrets := c.secretInformer.Lister().Secrets(c.namespace)
+	configSecret, err := secrets.Get(tenant.Spec.Configuration.Name)
+	if err != nil {
+		log.Println("could not get secret", err)
+		return
+	}
+
+	fileContents, rootUserFound, rootPwdFound, err := configuration.GetFullTenantConfig(tenant, configSecret, secrets.Get)
 	if err != nil {
 		log.Println(err)
 		log.Println("config.env not updated")
@@ -267,8 +264,7 @@ func (c *Controller) writeConfig(tenant *v2.Tenant, configSecret *corev1.Secret)
 		os.Exit(1)
 	}
 
-	err = os.WriteFile(v2.CfgFile, []byte(fileContents), 0o644)
-	if err != nil {
+	if err := common.WriteConfigFile(v2.CfgFile, fileContents); err != nil {
 		log.Println(err)
 	}
 }

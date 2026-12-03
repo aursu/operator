@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	"github.com/minio/operator/pkg/configuration"
+	"github.com/minio/operator/sidecar/pkg/common"
 	"k8s.io/client-go/kubernetes"
 
 	miniov2 "github.com/minio/operator/pkg/apis/minio.min.io/v2"
@@ -92,8 +93,7 @@ func Validate(tenantName string) {
 		os.Exit(1)
 	}
 
-	err = os.WriteFile(miniov2.CfgFile, []byte(fileContents), 0o644)
-	if err != nil {
+	if err := common.WriteConfigFile(miniov2.CfgFile, fileContents); err != nil {
 		log.Println(err)
 	}
 }
