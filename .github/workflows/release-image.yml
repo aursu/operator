@@ -1,0 +1,134 @@
+name: Release images
+
+# Builds Dockerfile.release (targets operator and sidecar), checks the
+# version stamp and, for a release tag, publishes both images.
+# fork/notes/02-release-images.md.
+#
+#   tag v<upstream version>-aursu.<N> -> build, check, push
+#                                        ghcr.io/aursu/minio/operator:<tag>
+#                                        ghcr.io/aursu/minio/operator-sidecar:<tag>
+#   pull request touching the images  -> build and check only
+on:
+  push:
+    tags:
+      - "v*-aursu.*"
+
+  pull_request:
+    branches:
+      - master
+    paths:
+      - Dockerfile.release
+      - .dockerignore
+      - .github/workflows/release-image.yml
+      - go.mod
+      - go.sum
+      - sidecar/go.mod
+      - sidecar/go.sum
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  image:
+    name: Build, check, publish (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write # push to ghcr.io/aursu/minio/* (tag builds only)
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - target: operator
+            image: ghcr.io/aursu/minio/operator
+            binary: /minio-operator
+            name: minio-operator
+          - target: sidecar
+            image: ghcr.io/aursu/minio/operator-sidecar
+            binary: /minio-operator-sidecar
+            name: minio-operator-sidecar
+    env:
+      TEST_TAG: local/${{ matrix.target }}:ci
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # A tag is the release name; anything else is a development build.
+      - name: Release name
+        id: release
+        shell: bash
+        run: |
+          set -euo pipefail
+          release=""
+          if [[ $GITHUB_REF_TYPE == tag ]]; then
+            release="$GITHUB_REF_NAME"
+            [[ $release =~ ^v[0-9]+\.[0-9]+\.[0-9]+-aursu\.[0-9]+$ ]] ||
+              { echo "::error::tag $release is not v<major>.<minor>.<patch>-aursu.<N>"; exit 1; }
+          fi
+          echo "release=$release" >>"$GITHUB_OUTPUT"
+          echo "commit_time=$(git log -1 --format=%cI)" >>"$GITHUB_OUTPUT"
+          echo "release: ${release:-<development build>}"
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Dockerfile.release
+          target: ${{ matrix.target }}
+          platforms: linux/amd64
+          build-args: |
+            RELEASE=${{ steps.release.outputs.release }}
+            COMMIT=${{ github.sha }}
+            COMMIT_TIME=${{ steps.release.outputs.commit_time }}
+          tags: ${{ env.TEST_TAG }}
+          load: true
+          cache-from: type=gha,scope=release-image-${{ matrix.target }}
+          cache-to: type=gha,scope=release-image-${{ matrix.target }},mode=max
+
+      # "<name> version <version> - <short commit>"
+      - name: Version stamp
+        shell: bash
+        env:
+          RELEASE: ${{ steps.release.outputs.release }}
+          BINARY: ${{ matrix.binary }}
+          NAME: ${{ matrix.name }}
+        run: |
+          set -euo pipefail
+          version="$(docker run --rm "$TEST_TAG" --version | head -n 1)"
+          echo "$version"
+          expected_version="(dev)"
+          [[ -z $RELEASE ]] || expected_version="${RELEASE#v}"
+          expected="$NAME version $expected_version - ${GITHUB_SHA:0:8}"
+          [[ $version == "$expected" ]] || { echo "::error::expected: $expected"; exit 1; }
+
+      - name: Log in to ghcr.io
+        if: steps.release.outputs.release != ''
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The image pushed is the image checked above, not a rebuild. No
+      # :latest - consumers pin a release (and its digest).
+      - name: Publish
+        if: steps.release.outputs.release != ''
+        shell: bash
+        env:
+          RELEASE: ${{ steps.release.outputs.release }}
+          IMAGE: ${{ matrix.image }}
+        run: |
+          set -euo pipefail
+          docker tag "$TEST_TAG" "$IMAGE:$RELEASE"
+          docker push "$IMAGE:$RELEASE"
+          docker buildx imagetools inspect "$IMAGE:$RELEASE" --format '{{json .Manifest.Digest}}'
