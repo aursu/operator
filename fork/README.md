@@ -23,3 +23,4 @@ was archived upstream after commit `34dc398` (2025-10-09; last release
 | 05 | [The tests wait for the Operator's rollout, not for its pods](notes/05-operator-rollout-wait.md) |
 | 06 | [Kind tests: the runner's inotify limits](notes/06-kind-inotify-limits.md) |
 | 07 | [The Kind jobs take the binaries from artifacts, not from the cache](notes/07-binaries-as-artifacts.md) |
+| 09 | [A release publishes both images or none](notes/09-release-publish-after-both.md) |

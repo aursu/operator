@@ -1,10 +1,11 @@
 name: Release images
 
 # Builds Dockerfile.release (targets operator and sidecar), checks the
-# version stamp and, for a release tag, publishes both images.
-# fork/notes/02-release-images.md.
+# version stamp and, for a release tag, publishes both images - only once
+# both are built and checked. fork/notes/02-release-images.md,
+# fork/notes/09-release-publish-after-both.md.
 #
-#   tag v<upstream version>-aursu.<N> -> build, check, push
+#   tag v<upstream version>-aursu.<N> -> build, check (both), then push
 #                                        ghcr.io/aursu/minio/operator:<tag>
 #                                        ghcr.io/aursu/minio/operator-sidecar:<tag>
 #   pull request touching the images  -> build and check only
@@ -36,22 +37,19 @@ concurrency:
 
 jobs:
   image:
-    name: Build, check, publish (${{ matrix.target }})
+    name: Build, check (${{ matrix.target }})
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
-      packages: write # push to ghcr.io/aursu/minio/* (tag builds only)
     strategy:
       fail-fast: true
       matrix:
         include:
           - target: operator
-            image: ghcr.io/aursu/minio/operator
             binary: /minio-operator
             name: minio-operator
           - target: sidecar
-            image: ghcr.io/aursu/minio/operator-sidecar
             binary: /minio-operator-sidecar
             name: minio-operator-sidecar
     env:
@@ -111,24 +109,63 @@ jobs:
           expected="$NAME version $expected_version - ${GITHUB_SHA:0:8}"
           [[ $version == "$expected" ]] || { echo "::error::expected: $expected"; exit 1; }
 
-      - name: Log in to ghcr.io
+      # The checked image goes to the publish job as it is, not rebuilt there.
+      - name: Save the image
         if: steps.release.outputs.release != ''
+        shell: bash
+        run: docker save "$TEST_TAG" -o "${{ matrix.target }}.tar"
+
+      - name: Upload the image
+        if: steps.release.outputs.release != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-${{ matrix.target }}
+          path: ${{ matrix.target }}.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  # Runs only when every image job succeeded, so a release is never published
+  # with one image of the two. A push that fails here (a registry error, the
+  # package's access settings) can leave the first image pushed; re-running
+  # this job pushes both again under the same tag.
+  publish:
+    name: Publish
+    needs: image
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      packages: write # push to ghcr.io/aursu/minio/*
+    steps:
+      - name: Download the images
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: image-*
+          merge-multiple: true
+          path: images
+
+      - name: Log in to ghcr.io
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # The image pushed is the image checked above, not a rebuild. No
-      # :latest - consumers pin a release (and its digest).
+      # The images pushed are the images checked in the image jobs. No
+      # :latest - consumers pin a release (and its digest). The tag was
+      # checked there (Release name).
       - name: Publish
-        if: steps.release.outputs.release != ''
         shell: bash
         env:
-          RELEASE: ${{ steps.release.outputs.release }}
-          IMAGE: ${{ matrix.image }}
+          RELEASE: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          docker tag "$TEST_TAG" "$IMAGE:$RELEASE"
-          docker push "$IMAGE:$RELEASE"
-          docker buildx imagetools inspect "$IMAGE:$RELEASE" --format '{{json .Manifest.Digest}}'
+          for entry in operator=ghcr.io/aursu/minio/operator sidecar=ghcr.io/aursu/minio/operator-sidecar; do
+            target="${entry%%=*}" image="${entry#*=}"
+            docker load -i "images/$target.tar"
+            docker tag "local/$target:ci" "$image:$RELEASE"
+          done
+          for image in ghcr.io/aursu/minio/operator ghcr.io/aursu/minio/operator-sidecar; do
+            docker push "$image:$RELEASE"
+            docker buildx imagetools inspect "$image:$RELEASE" --format '{{json .Manifest.Digest}}'
+          done
