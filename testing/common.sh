@@ -23,6 +23,18 @@ OS=$(uname | awk '{print tolower($0)}')
 
 DEV_TEST=$OPERATOR_DEV_TEST
 
+# The MinIO server and client the tests run. Upstream no longer publishes
+# them: quay.io/minio/minio and quay.io/minio/mc answer 401, docker.io/minio/*
+# is denied, dl.min.io answers 410. The tests use the releases of the forks
+# this Operator is maintained for, aursu/minio and aursu/mc.
+TEST_MINIO_REPOSITORY="${TEST_MINIO_REPOSITORY:-ghcr.io/aursu/minio}"
+TEST_MINIO_TAG="${TEST_MINIO_TAG:-RELEASE.2026-12-01T11-12-05Z.aursu.7}"
+TEST_MINIO_IMAGE="${TEST_MINIO_REPOSITORY}:${TEST_MINIO_TAG}"
+TEST_MC_RELEASE="${TEST_MC_RELEASE:-RELEASE.2026-12-01T13-56-00Z.aursu.4}"
+TEST_MC_IMAGE="${TEST_MC_IMAGE:-ghcr.io/aursu/mc:${TEST_MC_RELEASE}}"
+# sha256 of mc-linux-amd64 in that release (its mc-linux-amd64.sha256sum).
+TEST_MC_LINUX_AMD64_SHA256="f00b4cc4b71570e6054ef498581beeba7572305b6b8ecf5e06a4684498ca676f"
+
 # Set OPERATOR_DEV_TEST to skip downloading these dependencies
 if [[ -z "${DEV_TEST}" ]]; then
   ## Make sure to install things if not present already
@@ -30,7 +42,14 @@ if [[ -z "${DEV_TEST}" ]]; then
 
   sudo chmod +x /usr/local/bin/kubectl
 
-  sudo curl -#L "https://dl.min.io/client/mc/release/${OS}-${ARCH}/mc" -o /usr/local/bin/mc
+  # Only the linux-amd64 checksum is pinned: CI runs there; elsewhere set
+  # OPERATOR_DEV_TEST and bring your own mc.
+  if [[ "${OS}-${ARCH}" != "linux-amd64" ]]; then
+    echo "common.sh: mc is pinned for linux-amd64 only; set OPERATOR_DEV_TEST" >&2
+    exit 1
+  fi
+  sudo curl -fsSL "https://github.com/aursu/mc/releases/download/${TEST_MC_RELEASE}/mc-linux-amd64" -o /usr/local/bin/mc
+  echo "${TEST_MC_LINUX_AMD64_SHA256}  /usr/local/bin/mc" | sha256sum -c - || exit 1
   sudo chmod +x /usr/local/bin/mc
 
   ## Install yq
@@ -47,6 +66,41 @@ die() {
 
 try() { "$@" || die "cannot $*"; }
 
+# usage: print_tenant_diagnostics <namespace> <pod-label-selector>
+# Prints why a Tenant's pods are not ready: the scripts' waits only say
+# "timed out".
+function print_tenant_diagnostics() {
+  echo "#### Tenant diagnostics: namespace $1, pods $2"
+  kubectl -n "$1" get tenants -o wide
+  kubectl -n "$1" get pods -o wide
+  kubectl -n "$1" describe pods -l "$2"
+  kubectl -n "$1" get events --sort-by=.lastTimestamp | tail -60
+  for pod in $(kubectl -n "$1" get pods -l "$2" -o name); do
+    echo "#### logs of $pod"
+    kubectl -n "$1" logs "$pod" --all-containers --prefix --tail=80
+    kubectl -n "$1" logs "$pod" --all-containers --prefix --previous --tail=40 2>/dev/null
+  done
+  echo "#### operator logs"
+  kubectl -n minio-operator logs deployment/minio-operator --tail=100
+  echo "#### nodes and kube-system"
+  kubectl get nodes -o wide
+  kubectl -n kube-system get pods -o wide
+  kubectl -n kube-system logs -l k8s-app=kube-proxy --prefix --tail=30
+}
+
+# usage: apply_with_test_images <kustomization-dir>
+# Applies a kustomization with the test images: the Tenant's MinIO image
+# and any container that runs mc (minio/mc, quay.io/minio/mc).
+function apply_with_test_images() {
+  local rendered
+  rendered=$(mktemp)
+  try kubectl kustomize "$1" -o "$rendered"
+  try yq -i e "(select(.kind == \"Tenant\").spec.image) = \"${TEST_MINIO_IMAGE}\"" "$rendered"
+  try yq -i e "(.. | select(tag == \"!!map\" and has(\"image\")) | select(.image | test(\"^(quay.io/|docker.io/)?minio/mc(:.*)?$\")) | .image) = \"${TEST_MC_IMAGE}\"" "$rendered"
+  try kubectl apply -f "$rendered"
+  rm -f "$rendered"
+}
+
 function setup_kind() {
   echo "setup_kind():"
   if [ "$TEST_FLOOR" = "true" ]; then
@@ -54,6 +108,10 @@ function setup_kind() {
   else
     try kind create cluster --config "${SCRIPT_DIR}/kind-config.yaml"
   fi
+  # kind returns while the nodes are still NotReady; wait for them and for
+  # the system pods (kube-proxy, CNI, DNS) before the tests use the cluster.
+  try kubectl wait --for=condition=Ready nodes --all --timeout=180s
+  try kubectl -n kube-system wait --for=condition=Ready pods --all --timeout=180s
   echo "Kind is ready"
   try kubectl get nodes
 }
@@ -695,7 +753,12 @@ function check_tenant_status() {
     value=$3
   fi
 
-  wait_resource_status $1 Tenant $2 600
+  # wait_resource_status exits on a timeout; the subshell keeps the script
+  # alive to print why.
+  if ! (wait_resource_status $1 Tenant $2 600); then
+    print_tenant_diagnostics "$1" "v1.min.io/tenant=$2"
+    die "tenant $2 in $1 got no status"
+  fi
 
   wait_for_resource $1 $value $key
 
@@ -703,7 +766,10 @@ function check_tenant_status() {
 
   condition=jsonpath='{.status.currentState}'=Initialized
   selector="metadata.name=$2"
-  try wait_for_resource_field_selector "$1" tenant $condition "$selector" 1200s
+  if ! wait_for_resource_field_selector "$1" tenant $condition "$selector" 1200s; then
+    print_tenant_diagnostics "$1" "v1.min.io/tenant=$2"
+    die "tenant $2 in $1 was not initialized"
+  fi
 
   if [ $# -ge 4 ]; then
     echo "Fourth argument provided, then get secrets from helm"
@@ -734,7 +800,7 @@ function check_tenant_status() {
     echo "In helm values by default bucketDNS.s3 is disabled, skipping mc validation on helm test"
   elif [ "$4" = "certmanager" ]; then
     echo "Running mc admin info pod for tenant-certmanager-ca-tls secret..."
-    try kubectl apply -f  "${SCRIPT_DIR}/certmanager/mc-admin-info-pod.yaml"
+    yq e ".spec.containers[0].image = \"${TEST_MC_IMAGE}\"" "${SCRIPT_DIR}/certmanager/mc-admin-info-pod.yaml" | try kubectl apply -f -
     sleep 10
     echo "Wait to mc admin info minio/"
     try kubectl wait --for=jsonpath="{.status.phase}=Succeeded" --timeout=10m pod/admin-mc --namespace tenant-certmanager
@@ -746,7 +812,7 @@ function check_tenant_status() {
 	  try kubectl delete pod admin-mc -n tenant-certmanager
 
   else
-    try kubectl run --restart=Never admin-mc --image quay.io/minio/mc \
+    try kubectl run --restart=Never admin-mc --image "${TEST_MC_IMAGE}" \
       --env="MC_HOST_minio=https://${USER}:${PASSWORD}@minio.${1}.svc.cluster.local" \
       --command -- bash -c "until (mc admin info minio/ ); do echo 'waiting... for 5secs' && sleep 5; done"
     sleep 10
@@ -768,7 +834,7 @@ function check_tenant_status() {
 function install_cert_manager_tenant() {
 
     echo "Install cert-manager tenant from our example:"
-    try kubectl apply -k "${SCRIPT_DIR}/../examples/kustomization/tenant-certmanager"
+    apply_with_test_images "${SCRIPT_DIR}/../examples/kustomization/tenant-certmanager"
 
     echo "Wait until tenant-certmanager-tls secret is generated by cert-manager..."
     while ! kubectl get secret tenant-certmanager-ca-tls --namespace tenant-certmanager
@@ -806,6 +872,8 @@ function install_tenant() {
     create_restricted_namespace $namespace
     try helm install --namespace $namespace \
        --set tenant.poolsMetadata.labels.app=minio \
+       --set tenant.image.repository="${TEST_MINIO_REPOSITORY}" \
+       --set tenant.image.tag="${TEST_MINIO_TAG}" \
       tenant ./helm/tenant
   elif [ "$1" = "logs" ]; then
     namespace="tenant-lite"
@@ -813,28 +881,28 @@ function install_tenant() {
     value=myminio
     echo "Installing lite tenant from current branch"
 
-    try kubectl apply -k "${SCRIPT_DIR}/../testing/tenant-logs"
+    apply_with_test_images "${SCRIPT_DIR}/../testing/tenant-logs"
   elif [ "$1" = "prometheus" ]; then
     namespace="tenant-lite"
     key=v1.min.io/tenant
     value=myminio
     echo "Installing lite tenant from current branch"
 
-    try kubectl apply -k "${SCRIPT_DIR}/../testing/tenant-prometheus"
+    apply_with_test_images "${SCRIPT_DIR}/../testing/tenant-prometheus"
   elif [ "$1" = "policy-binding" ]; then
     namespace="minio-tenant-1"
     key=v1.min.io/tenant
     value=myminio
     echo "Installing policyBinding tenant from current branch"
 
-    try kubectl apply -k "${SCRIPT_DIR}/../examples/kustomization/sts-example/tenant"
+    apply_with_test_images "${SCRIPT_DIR}/../examples/kustomization/sts-example/tenant"
   elif [ -e $1 ]; then
     namespace="tenant-lite"
     key=v1.min.io/tenant
     value=myminio
     echo "Installing lite tenant from current branch"
 
-    try kubectl apply -k "${SCRIPT_DIR}/../testing/tenant"
+    apply_with_test_images "${SCRIPT_DIR}/../testing/tenant"
   else
     namespace="tenant-lite"
     key=v1.min.io/tenant
@@ -851,10 +919,13 @@ function install_tenant() {
   wait_for_resource $namespace $value $key
 
   echo "Waiting for tenant pods to come online (5m timeout)"
-  try kubectl wait --namespace $namespace \
+  if ! kubectl wait --namespace $namespace \
     --for=condition=ready pod \
     --selector $key=$value \
-    --timeout=300s
+    --timeout=300s; then
+    print_tenant_diagnostics "$namespace" "$key=$value"
+    die "tenant pods in $namespace did not become ready"
+  fi
 
   echo "Build passes basic tenant creation"
 
@@ -862,7 +933,7 @@ function install_tenant() {
 
 function setup_sts_bucket() {
   echo "Installing setup bucket job"
-  try kubectl apply -k "${SCRIPT_DIR}/../examples/kustomization/sts-example/sample-data"
+  apply_with_test_images "${SCRIPT_DIR}/../examples/kustomization/sts-example/sample-data"
   namespace="minio-tenant-1"
   condition="condition=Complete"
   selector="metadata.name=setup-bucket"
