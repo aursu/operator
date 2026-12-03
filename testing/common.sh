@@ -628,22 +628,14 @@ function install_operator() {
     helm install \
       --namespace minio-operator \
       minio-operator ./helm/operator
-
-    echo "key, value for pod selector in helm test"
-    key=app.kubernetes.io/name
-    value=operator
   elif [ "$1" = "sts" ]; then
     echo "Installing Current Operator with sts enabled"
     try kubectl apply -k "${SCRIPT_DIR}/../testing/sts/operator"
     try kubectl -n minio-operator set env deployment/minio-operator OPERATOR_SIDECAR_IMAGE="$SIDECAR_TAG"
     try kubectl -n minio-operator rollout status deployment/minio-operator
-    key=name
-    value=minio-operator
   elif [ "$1" = "certmanager" ]; then
     echo "Installing Current Operator with certmanager"
     try kubectl apply -k "${SCRIPT_DIR}/../testing/certmanager/operator"
-    key=name
-    value=minio-operator
   else
     echo "Installing Current Operator"
     echo "When coming from the upgrade test, the operator is already installed."
@@ -660,9 +652,6 @@ function install_operator() {
     try kubectl -n minio-operator set image deployment/minio-operator minio-operator="$TAG"
     try kubectl -n minio-operator set env deployment/minio-operator OPERATOR_SIDECAR_IMAGE="$SIDECAR_TAG"
     try kubectl -n minio-operator rollout status deployment/minio-operator
-
-    key=name
-    value=minio-operator
   fi
 
   kubectl get ns
@@ -671,10 +660,11 @@ function install_operator() {
   kubectl -n minio-operator get pods
 
   echo "Waiting for Operator Pods to come online (2m timeout)"
-  try kubectl wait --namespace minio-operator \
-    --for=condition=ready pod \
-    --selector $key=$value \
-    --timeout=120s
+  # Not `kubectl wait pod --selector`: after an image change the old pods
+  # still match the selector, and one deleted during the wait fails it
+  # (NotFound). The rollout waits for the new replicas and for the old ones
+  # to go.
+  try kubectl -n minio-operator rollout status deployment/minio-operator --timeout=120s
 
   echo "start - get data to verify proper image is being used"
   kubectl get pods --namespace minio-operator
@@ -694,16 +684,6 @@ function install_operator_version() {
   kubectl apply -k github.com/minio/operator/resources/\?ref=v"$version"
 
 
-  if [ "$1" = "helm" ]; then
-    echo "key, value for pod selector in helm test"
-    key=app.kubernetes.io/name
-    value=operator
-  else
-    echo "key, value for pod selector in kustomize test"
-    key=name
-    value=minio-operator
-  fi
-
   # Reusing the wait for both, Kustomize and Helm
   echo "Waiting for k8s api"
   sleep 10
@@ -714,10 +694,11 @@ function install_operator_version() {
   kubectl -n minio-operator get pods
 
   echo "Waiting for Operator Pods to come online (2m timeout)"
-  try kubectl wait --namespace minio-operator \
-    --for=condition=ready pod \
-    --selector $key=$value \
-    --timeout=120s
+  # Not `kubectl wait pod --selector`: after an image change the old pods
+  # still match the selector, and one deleted during the wait fails it
+  # (NotFound). The rollout waits for the new replicas and for the old ones
+  # to go.
+  try kubectl -n minio-operator rollout status deployment/minio-operator --timeout=120s
 
   echo "start - get data to verify proper image is being used"
   kubectl get pods --namespace minio-operator
