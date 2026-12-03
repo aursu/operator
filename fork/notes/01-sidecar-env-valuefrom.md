@@ -105,10 +105,21 @@ kubectl get tenants -A -o json | jq -r '.items[] | .metadata.namespace + "/" +
   a line break in a plain value are errors. These four fail on the first
   version and pass now.
 - Kind (`test-tenant`, `check_tenant_env_valuefrom` in `testing/common.sh`):
-  a Secret's value reaches `config.env`; a changed Secret is written again;
-  an unresolvable reference keeps the last good file in a running pod (the
-  sidecar logs "config.env not updated"); a new pod stops in its init
-  container, which names the variable, and starts once the Secret exists;
-  a running pod then gets the value of that newly created Secret.
+  1. a Secret's value reaches `config.env`;
+  2. a changed Secret is written again (two pods);
+  3. a reference to a missing Secret keeps the last good file (both
+     sidecars log the refusal);
+  4. running pods get the value once that Secret is created - no pod
+     restarted, the Tenant unchanged, so only the Secret's creation can
+     bring it;
+  5. a new pod stops in its init container (status 1, the log names the
+     variable) and starts once its Secret exists.
+
+  A control run (#7: this branch without the Secret addition handler)
+  passed the first version of this check: its "Secret created after the
+  reference" step came right after a pod restart, which changed the
+  Tenant's status, and that update made every sidecar rebuild
+  `config.env` anyway. Step 4 now runs before any restart. The control
+  run must fail at step 4.
 - Live: a Tenant on a test cluster with the fork's sidecar image (OIDC client
   secret from a Secret) - in the release report of `v7.1.1-aursu.1`.
