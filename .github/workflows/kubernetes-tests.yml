@@ -290,7 +290,9 @@ jobs:
   #        run: |
   #          "${GITHUB_WORKSPACE}/testing/console-tenant+kes.sh"
   test-tenant-hotfix-update:
-    timeout-minutes: 10
+    # The script waits up to 20 minutes for the Tenant; a shorter job limit
+    # kills it before it can report why.
+    timeout-minutes: 30
     runs-on: ${{ matrix.os }}
     needs:
       - operator

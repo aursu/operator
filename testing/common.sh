@@ -66,6 +66,24 @@ die() {
 
 try() { "$@" || die "cannot $*"; }
 
+# usage: print_tenant_diagnostics <namespace> <pod-label-selector>
+# Prints why a Tenant's pods are not ready: the scripts' waits only say
+# "timed out".
+function print_tenant_diagnostics() {
+  echo "#### Tenant diagnostics: namespace $1, pods $2"
+  kubectl -n "$1" get tenants -o wide
+  kubectl -n "$1" get pods -o wide
+  kubectl -n "$1" describe pods -l "$2"
+  kubectl -n "$1" get events --sort-by=.lastTimestamp | tail -60
+  for pod in $(kubectl -n "$1" get pods -l "$2" -o name); do
+    echo "#### logs of $pod"
+    kubectl -n "$1" logs "$pod" --all-containers --prefix --tail=80
+    kubectl -n "$1" logs "$pod" --all-containers --prefix --previous --tail=40 2>/dev/null
+  done
+  echo "#### operator logs"
+  kubectl -n minio-operator logs deployment/minio-operator --tail=100
+}
+
 # usage: apply_with_test_images <kustomization-dir>
 # Applies a kustomization with the test images: the Tenant's MinIO image
 # and any container that runs mc (minio/mc, quay.io/minio/mc).
@@ -735,7 +753,10 @@ function check_tenant_status() {
 
   condition=jsonpath='{.status.currentState}'=Initialized
   selector="metadata.name=$2"
-  try wait_for_resource_field_selector "$1" tenant $condition "$selector" 1200s
+  if ! wait_for_resource_field_selector "$1" tenant $condition "$selector" 1200s; then
+    print_tenant_diagnostics "$1" "v1.min.io/tenant=$2"
+    die "tenant $2 in $1 was not initialized"
+  fi
 
   if [ $# -ge 4 ]; then
     echo "Fourth argument provided, then get secrets from helm"
@@ -885,10 +906,13 @@ function install_tenant() {
   wait_for_resource $namespace $value $key
 
   echo "Waiting for tenant pods to come online (5m timeout)"
-  try kubectl wait --namespace $namespace \
+  if ! kubectl wait --namespace $namespace \
     --for=condition=ready pod \
     --selector $key=$value \
-    --timeout=300s
+    --timeout=300s; then
+    print_tenant_diagnostics "$namespace" "$key=$value"
+    die "tenant pods in $namespace did not become ready"
+  fi
 
   echo "Build passes basic tenant creation"
 

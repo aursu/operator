@@ -49,6 +49,17 @@ chart's `tenant.image`) and the examples are not changed.
   initialized and rolled out again, and reads back the data written
   before; it does not need hotfix release names.
 
+Diagnostics (added after the first run of this pull request, where the
+upgrade and hotfix tests still failed with only "timed out" in the log):
+
+- `print_tenant_diagnostics`: the Tenant, its pods, `describe`, the
+  namespace's events, every container's logs (init containers and the
+  previous run included) and the Operator's log. `install_tenant` and
+  `check_tenant_status` call it before they give up.
+- The hotfix job's limit goes from 10 to 30 minutes, as the other Kind
+  jobs have: the script waits up to 20 minutes for the Tenant, so the job
+  was cancelled before the script could report anything.
+
 Not changed: `install_minio`, `install_mc`, `install-mc.sh`,
 `setup_testbed` and the decommission scripts still download from
 `dl.min.io`; no CI job uses them. `testing/tenant-logs` and
