@@ -132,7 +132,7 @@ type Controller struct {
 	ws                 *http.Server
 	probeServer        *http.Server
 	sidecar            *http.Server
-	// configMu serialises rebuildConfig (see there).
+	// configMu serializes rebuildConfig (see there).
 	configMu sync.Mutex
 }
 
