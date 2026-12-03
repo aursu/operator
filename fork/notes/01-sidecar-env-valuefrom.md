@@ -52,9 +52,44 @@ environment, so manifests written for that behaviour broke silently.
 The Tenant's role already allows `get`, `list` and `watch` on Secrets of its
 namespace, and the sidecar already watches them: no RBAC change.
 
-Known limit, unchanged: `config.env` values are written in double quotes
-without escaping. A value with `"` or `$` in it is not safe in a Tenant env;
-use the configuration Secret for such a value.
+`config.env` values are written in double quotes without escaping.
+**Correction (2026-12-03, review):** the first version of this note said a
+value with `"` or `$` was not safe. It is: MinIO reads the file itself
+(`minioEnvironFromFile`, line by line), strips one pair of outer quotes and
+nothing else, and no shell reads it. What breaks the file is a **line
+break** in a value; see below.
+
+### Changes after review (2026-12-03)
+
+- **Line breaks.** A value with `\n` or `\r` (a PEM key in a Secret, for
+  one) split its line, and MinIO refused the file at start
+  ("envEntry malformed"). `ResolveEnvVars` now returns an error naming the
+  variable (and the Secret and key) instead, for Secret values and plain
+  values alike.
+- **`optional` skips only a missing Secret.** Before, any error reading the
+  Secret (a failing API call in the init container) left the variable out
+  silently. Kubernetes skips an optional reference only when the Secret
+  does not exist; now so does this code (`apierrors.IsNotFound`).
+- **A Secret created after the reference.** The sidecar handled updates of
+  referenced Secrets but not their creation, so a running pod never got the
+  value of a Secret created later (External Secrets creates it after the
+  Tenant exists). The Secret informer now also handles additions; the
+  Secrets listed at sidecar start-up are skipped, the init container has
+  just built `config.env` from them.
+
+### Upgrading clusters
+
+A behaviour change for existing Tenants: a `spec.env` entry with
+`valueFrom` that cannot be resolved (a missing Secret or key, a
+`configMapKeyRef`, a `fieldRef`) used to start MinIO with an empty value;
+now a new pod stops in its init container. Before rolling this Operator
+out, list every Tenant's `valueFrom` entries:
+
+```sh
+kubectl get tenants -A -o json | jq -r '.items[] | .metadata.namespace + "/" +
+  .metadata.name + ": " + ((.spec.env // []) | map(select(.valueFrom)) |
+  map(.name) | join(", "))'
+```
 
 ## Tests
 
@@ -65,6 +100,15 @@ use the configuration Secret for such a value.
   written and Tenant unchanged; the configuration Secret still wins; an
   unresolvable reference returns an error and no content). The existing
   tests pass unchanged apart from the new signature.
+- Unit, added after review: an optional reference to a Secret that cannot
+  be read is an error; a line feed or carriage return in a Secret value and
+  a line break in a plain value are errors. These four fail on the first
+  version and pass now.
+- Kind (`test-tenant`, `check_tenant_env_valuefrom` in `testing/common.sh`):
+  a Secret's value reaches `config.env`; a changed Secret is written again;
+  an unresolvable reference keeps the last good file in a running pod (the
+  sidecar logs "config.env not updated"); a new pod stops in its init
+  container, which names the variable, and starts once the Secret exists;
+  a running pod then gets the value of that newly created Secret.
 - Live: a Tenant on a test cluster with the fork's sidecar image (OIDC client
-  secret from a Secret; a missing Secret; a rotated Secret) - in the release
-  report of `v7.1.1-aursu.1`.
+  secret from a Secret) - in the release report of `v7.1.1-aursu.1`.

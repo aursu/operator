@@ -169,7 +169,17 @@ func NewSideCarController(kubeClient *kubernetes.Clientset, controllerClient *cl
 		return nil
 	}
 
-	_, err = secretInformer.Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
+	_, err = secretInformer.Informer().AddEventHandler(cache.ResourceEventHandlerDetailedFuncs{
+		// A Secret created after the tenant referred to it (External Secrets, for
+		// one, creates it later): running pods must get its value too. Secrets
+		// listed at start-up are skipped; the init container built config.env
+		// from them already.
+		AddFunc: func(obj interface{}, isInInitialList bool) {
+			if isInInitialList {
+				return
+			}
+			c.regenCfgForReferencedSecret(obj.(*corev1.Secret).Name)
+		},
 		UpdateFunc: func(oldObj, newObj interface{}) {
 			oldSecret := oldObj.(*corev1.Secret)
 			newSecret := newObj.(*corev1.Secret)

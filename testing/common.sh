@@ -1017,3 +1017,72 @@ function port_forward() {
   sleep 15
   echo 'end - wait for port-forward to be completed'
 }
+
+# usage: wait_config_env_value <namespace> <pod> <variable> <value>
+# Waits until the pod's config.env exports the variable with the value.
+function wait_config_env_value() {
+  local namespace=$1 pod=$2 variable=$3 value=$4 line="" attempt
+  for attempt in $(seq 1 60); do
+    line=$(kubectl -n "$namespace" exec "$pod" -c minio -- grep "^export ${variable}=" /tmp/minio/config.env 2>/dev/null || true)
+    if [ "$line" = "export ${variable}=\"${value}\"" ]; then
+      echo "config.env of $pod: $variable = $value"
+      return 0
+    fi
+    sleep 2
+  done
+  echo "config.env of $pod: '${line}', expected the value '${value}'"
+  die "config.env of $pod does not carry $variable"
+}
+
+# usage: check_tenant_env_valuefrom <namespace> <tenant>
+# A tenant env variable taken from a Secret (valueFrom.secretKeyRef) reaches
+# config.env; a changed Secret is written again; a reference that cannot be
+# resolved keeps the last good config.env in running pods and stops a new pod
+# in its init container until the Secret exists.
+function check_tenant_env_valuefrom() {
+  local namespace=$1 tenant=$2 pod="$2-pool-0-0" variable=TEST_ENV_VALUEFROM index attempt
+  echo "check_tenant_env_valuefrom():"
+
+  echo "* the value of a Secret reaches config.env"
+  try kubectl -n "$namespace" create secret generic env-valuefrom --from-literal=value=first-value
+  try kubectl -n "$namespace" patch tenant "$tenant" --type=json -p "[{\"op\":\"add\",\"path\":\"/spec/env/-\",\"value\":{\"name\":\"${variable}\",\"valueFrom\":{\"secretKeyRef\":{\"name\":\"env-valuefrom\",\"key\":\"value\"}}}}]"
+  wait_config_env_value "$namespace" "$pod" "$variable" first-value
+
+  echo "* a changed Secret is written again"
+  kubectl -n "$namespace" create secret generic env-valuefrom --from-literal=value=second-value --dry-run=client -o yaml | try kubectl apply -f -
+  wait_config_env_value "$namespace" "$pod" "$variable" second-value
+
+  echo "* an unresolvable reference keeps the last good config.env"
+  index=$(kubectl -n "$namespace" get tenant "$tenant" -o json | jq --arg v "$variable" '.spec.env | map(.name) | index($v)')
+  try kubectl -n "$namespace" patch tenant "$tenant" --type=json -p "[{\"op\":\"replace\",\"path\":\"/spec/env/${index}/valueFrom/secretKeyRef/name\",\"value\":\"env-valuefrom-missing\"}]"
+  for attempt in $(seq 1 60); do
+    if kubectl -n "$namespace" logs "$pod" -c sidecar | grep -q "config.env not updated"; then
+      break
+    fi
+    [ "$attempt" -lt 60 ] || die "the sidecar of $pod did not refuse the unresolvable reference"
+    sleep 2
+  done
+  wait_config_env_value "$namespace" "$pod" "$variable" second-value
+
+  echo "* a new pod stops in its init container until the Secret exists"
+  try kubectl -n "$namespace" delete pod "$pod" --wait=true
+  for attempt in $(seq 1 90); do
+    if [ "$(kubectl -n "$namespace" get pod "$pod" -o jsonpath='{.status.initContainerStatuses[0].lastState.terminated.exitCode}{.status.initContainerStatuses[0].state.terminated.exitCode}' 2>/dev/null)" = "1" ]; then
+      break
+    fi
+    [ "$attempt" -lt 90 ] || { print_tenant_diagnostics "$namespace" "v1.min.io/tenant=$tenant"; die "the init container of $pod did not stop"; }
+    sleep 2
+  done
+  kubectl -n "$namespace" logs "$pod" -c validate-arguments --previous 2>/dev/null | grep "$variable" ||
+    kubectl -n "$namespace" logs "$pod" -c validate-arguments | grep "$variable" ||
+    die "the init container's log does not name $variable"
+  try kubectl -n "$namespace" create secret generic env-valuefrom-missing --from-literal=value=third-value
+  if ! kubectl -n "$namespace" wait --for=condition=ready pod "$pod" --timeout=360s; then
+    print_tenant_diagnostics "$namespace" "v1.min.io/tenant=$tenant"
+    die "$pod did not start after the Secret was created"
+  fi
+  wait_config_env_value "$namespace" "$pod" "$variable" third-value
+  echo "* a running pod gets the value of the Secret created after the reference"
+  wait_config_env_value "$namespace" "$2-pool-0-1" "$variable" third-value
+  echo "check_tenant_env_valuefrom(): passed"
+}
