@@ -27,6 +27,17 @@ The `key` / `value` assignments in both functions only served that
 selector and are removed; `install_tenant` and `check_tenant_status` set
 their own before they use them.
 
+## The upgrade test's starting release
+
+On #5 (2026-12-03) the upgrade test asked the GitHub API for upstream's
+latest release (`releases/latest`); the unauthenticated runner got a
+278-byte answer without `tag_name` (a rate limit, most likely), the
+version became `null`, and `kubectl apply -k ...?ref=vnull` failed. The
+test now starts from `UPSTREAM_OPERATOR_RELEASE` (7.1.1) in
+`testing/common.sh`: upstream is archived, its last release will not
+change, and the test no longer depends on the API. An explicit lower
+version still overrides it.
+
 ## Tests
 
 - shellcheck v0.10.0 with the CI's exclusions: 0 findings before and

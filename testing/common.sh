@@ -34,6 +34,9 @@ TEST_MC_RELEASE="${TEST_MC_RELEASE:-RELEASE.2026-12-01T13-56-00Z.aursu.4}"
 TEST_MC_IMAGE="${TEST_MC_IMAGE:-ghcr.io/aursu/mc:${TEST_MC_RELEASE}}"
 # sha256 of mc-linux-amd64 in that release (its mc-linux-amd64.sha256sum).
 TEST_MC_LINUX_AMD64_SHA256="f00b4cc4b71570e6054ef498581beeba7572305b6b8ecf5e06a4684498ca676f"
+# The upstream Operator release the upgrade test starts from. Upstream is
+# archived, so this is its last release for good.
+UPSTREAM_OPERATOR_RELEASE="7.1.1"
 
 # Set OPERATOR_DEV_TEST to skip downloading these dependencies
 if [[ -z "${DEV_TEST}" ]]; then
@@ -697,10 +700,9 @@ function install_operator() {
 
 function install_operator_version() {
   # Obtain release
-  version="$1"
-  if [ -z "$version" ]; then
-    version=$(curl https://api.github.com/repos/minio/operator/releases/latest | jq --raw-output '.tag_name | "\(.[1:])"')
-  fi
+  # No GitHub API lookup of the latest release: unauthenticated runners get
+  # rate limited, and the version came back as "null".
+  version="${1:-$UPSTREAM_OPERATOR_RELEASE}"
   echo "Target operator release: $version"
 
   # Initialize the MinIO Kubernetes Operator
