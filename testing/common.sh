@@ -101,8 +101,31 @@ function apply_with_test_images() {
   rm -f "$rendered"
 }
 
+# usage: raise_inotify_limits
+# kind's known issue: the nodes' kube-proxy, kubelet and containers share the
+# host's inotify limits. With five nodes the runner's 128 instances run out
+# and a kube-proxy fails ("fsnotify watcher init: too many open files"), which
+# leaves its node without routes to the service IPs. Raised to the values
+# kind documents; never lowered.
+function raise_inotify_limits() {
+  local setting name wanted current
+  for setting in fs.inotify.max_user_instances=512 fs.inotify.max_user_watches=524288; do
+    name=${setting%=*}
+    wanted=${setting#*=}
+    current=$(sysctl -n "$name")
+    if [ "$current" -lt "$wanted" ]; then
+      try sudo sysctl -w "$setting"
+    fi
+  done
+}
+
 function setup_kind() {
   echo "setup_kind():"
+  # Only on the CI runner: with OPERATOR_DEV_TEST the host is not ours to change.
+  if [[ -z "${DEV_TEST}" ]]; then
+    raise_inotify_limits
+  fi
+  sysctl fs.inotify.max_user_instances fs.inotify.max_user_watches
   if [ "$TEST_FLOOR" = "true" ]; then
     try kind create cluster --config "${SCRIPT_DIR}/kind-config-floor.yaml"
   else
