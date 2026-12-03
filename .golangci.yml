@@ -1,38 +1,45 @@
-linters-settings:
-  golint:
-    min-confidence: 0
-  misspell:
-    locale: US
-
-run:
-  go: '1.23'
-
+version: "2"
 linters:
-  disable-all: true
+  default: none
   enable:
-    - typecheck
-    - goimports
-    - misspell
-    - govet
-    - revive
-    - ineffassign
-    - gosimple
     - gomodguard
-    - unused
+    - govet
+    - ineffassign
+    - misspell
+    - revive
+    - staticcheck
     - unconvert
+    - unused
+  settings:
+    misspell:
+      locale: US
+    # v1 enabled gosimple (S1) only; v2 merges it into staticcheck, which
+    # also brings SA, ST and QF. Keep the v1 scope.
+    staticcheck:
+      checks:
+        - S1*
+  exclusions:
+    generated: lax
+    rules:
+      - linters:
+          - deadcode
+          - revive
+        path: pkg/client
+      - path: (.+)\.go$
+        text: should have a package comment
+      - path: (.+)\.go$
+        text: error strings should not be capitalized or end with punctuation or a newline
+    paths:
+      - third_party$
+      - builtin$
+      - examples$
+formatters:
+  enable:
     - gofumpt
-
-issues:
-  exclude-use-default: false
-  exclude:
-    - should have a package comment
-    - error strings should not be capitalized or end with punctuation or a newline
-  exclude-rules:
-    # Exclude linters from running on auto-generated files.
-    - path: pkg/client
-      linters:
-        - revive
-        - deadcode
-
-service:
-  golangci-lint-version: 1.64.6 # use the fixed version to not introduce new linters unexpectedly
+    - goimports
+  exclusions:
+    generated: lax
+    paths:
+      - third_party$
+      - builtin$
+      - examples$
