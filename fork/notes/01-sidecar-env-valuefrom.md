@@ -109,17 +109,22 @@ kubectl get tenants -A -o json | jq -r '.items[] | .metadata.namespace + "/" +
   2. a changed Secret is written again (two pods);
   3. a reference to a missing Secret keeps the last good file (both
      sidecars log the refusal);
-  4. running pods get the value once that Secret is created - no pod
-     restarted, the Tenant unchanged, so only the Secret's creation can
-     bring it;
+  4. running pods get the value once that Secret is created, and the check
+     passes only if the Tenant's `resourceVersion` stayed the same while
+     they did: every Tenant update makes all sidecars rebuild `config.env`,
+     so only an unchanged Tenant proves the Secret's creation brought it
+     (`check_secret_creation_reaches_pods`; it waits until the Tenant has
+     not changed for 20 s, and a change during the wait makes the attempt
+     inconclusive, three are tried);
   5. a new pod stops in its init container (status 1, the log names the
      variable) and starts once its Secret exists.
 
-  A control run (#7: this branch without the Secret addition handler)
-  passed the first version of this check: its "Secret created after the
-  reference" step came right after a pod restart, which changed the
-  Tenant's status, and that update made every sidecar rebuild
-  `config.env` anyway. Step 4 now runs before any restart. The control
-  run must fail at step 4.
+  Control runs (#7: this branch without the Secret addition handler) passed
+  two earlier versions of step 4. In the first, the Secret was created
+  right after a pod restart; in the second, 0.15 s after the Tenant patch
+  that pointed the variable at it. Both times the value arrived anyway,
+  4.3 s after the Secret against 0.1 s with the handler - most likely
+  through a Tenant update following the patch (not measured then; step 4
+  now checks it). The control run must fail at step 4.
 - Live: a Tenant on a test cluster with the fork's sidecar image (OIDC client
   secret from a Secret) - in the release report of `v7.1.1-aursu.1`.
