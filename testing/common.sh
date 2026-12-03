@@ -618,26 +618,29 @@ metadata:
 EOF
 }
 
+# usage: build_operator_images
+# Builds the Operator and sidecar images of the working tree as a release is
+# built (Dockerfile.release, linux/amd64): minio/operator:noop and
+# minio/operator-sidecar:noop. The CI's Kind jobs load the images the
+# workflow built once instead (TEST_OPERATOR_IMAGES_LOADED=true).
+function build_operator_images() {
+  echo "build_operator_images():"
+  local tree="${SCRIPT_DIR}/.."
+  try docker build -f "${tree}/Dockerfile.release" --target operator -t minio/operator:noop "$tree"
+  try docker build -f "${tree}/Dockerfile.release" --target sidecar -t minio/operator-sidecar:noop "$tree"
+}
+
 function install_operator() {
-  # It requires compiled binary in minio-operator folder in order for docker build to work when copying this folder.
-  # For that in the github actions you need to wait for operator test/step to get the binary.
   echo "install_operator():"
-  # To compile current branch
-  echo "Compiling Current Branch Operator"
   TAG=minio/operator:noop
-  (cd "${SCRIPT_DIR}/.." && try docker build -t $TAG .) # will not change your shell's current directory
-
-  echo 'start - load compiled image so we can use it later on'
-  try kind load docker-image $TAG
-  echo 'end - load compiled image so we can use it later on'
-  # To compile current branch
-  echo "Compiling Current Branch Sidecar"
   SIDECAR_TAG=minio/operator-sidecar:noop
-  (cd "${SCRIPT_DIR}/../sidecar" && try docker build -t $SIDECAR_TAG .) # will not change your shell's current directory
-
-  echo 'start - load compiled sidecar image so we can use it later on'
-  try kind load docker-image $SIDECAR_TAG
-  echo 'end - load compiled sidecar image so we can use it later on'
+  if [ "${TEST_OPERATOR_IMAGES_LOADED:-}" = "true" ]; then
+    echo "Using ${TAG} and ${SIDECAR_TAG} loaded by the workflow"
+  else
+    build_operator_images
+  fi
+  try kind load docker-image "$TAG"
+  try kind load docker-image "$SIDECAR_TAG"
 
   if [ "$1" = "helm" ]; then
 
