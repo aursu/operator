@@ -25,9 +25,9 @@ getdeps:
 	@echo "Checking dependencies"
 	@mkdir -p ${GOPATH}/bin
 	@echo "Installing golangci-lint" && \
-		go install github.com/golangci/golangci-lint/cmd/golangci-lint@v1.64.6 && \
+		go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 && \
 		echo "Installing govulncheck" && \
-		go install golang.org/x/vuln/cmd/govulncheck@latest &&\
+		go install golang.org/x/vuln/cmd/govulncheck@v1.10.0 &&\
 		echo "installing gopls" && \
 		go install golang.org/x/tools/gopls@latest
 
