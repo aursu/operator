@@ -240,6 +240,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     needs:
       - operator
+      - sidecar
     strategy:
       matrix:
         os: [ ubuntu-latest ]
@@ -302,6 +303,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     needs:
       - operator
+      - sidecar
     strategy:
       matrix:
         os: [ ubuntu-latest ]
@@ -332,6 +334,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     needs:
       - operator
+      - sidecar
     strategy:
       matrix:
         os: [ ubuntu-latest ]
@@ -362,6 +365,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     needs:
       - operator
+      - sidecar
     strategy:
       matrix:
         os: [ ubuntu-latest ]
@@ -391,6 +395,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     needs:
       - operator
+      - sidecar
     strategy:
       matrix:
         os: [ ubuntu-latest ]
@@ -431,6 +436,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     needs:
       - operator
+      - sidecar
     strategy:
       matrix:
         os: [ ubuntu-latest ]
@@ -468,6 +474,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     needs:
       - operator
+      - sidecar
     strategy:
       matrix:
         os: [ ubuntu-latest ]

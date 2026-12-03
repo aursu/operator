@@ -12,16 +12,28 @@ On #5 (2026-12-03) the `sidecar` job logged
 six of the eight Kind jobs then logged `Cache not found for input keys:
 Linux-sidecar-binary-47079712227` and failed in `docker build`
 (`"/minio-operator-sidecar": not found`), while the other two found it.
-The cache is meant for reuse across runs and may miss; a missed restore
-is not an error for `actions/cache`, so the job ran on without the file.
+**Correction (2026-12-03, same day):** the first version of this note
+blamed the cache service. The cause is the jobs' `needs`: every Kind job
+uses the sidecar binary, but only `test-tenant` listed `sidecar` in
+`needs`; the other seven waited for `operator` only and could start
+before `sidecar` had saved its binary. That is why `test-tenant` never
+missed and the others missed now and then. The same race showed with
+artifacts on #5 (`Artifact not found for name: sidecar-binary`, ten
+seconds into `test-tenant-hotfix-update`).
+
+A missed restore is not an error for `actions/cache`, so a job ran on
+without the file and failed later in `docker build`.
 
 ## Change
 
-- The binaries are artifacts (`actions/upload-artifact` v7.0.2,
-  `operator-binary` and `sidecar-binary`, kept one day,
-  `if-no-files-found: error`); every Kind job downloads them
-  (`actions/download-artifact` v8.0.2). A missing artifact fails the
-  download step itself, with its name.
+- Every Kind job needs `operator` **and** `sidecar` (seven had `operator`
+  only). This is the fix.
+- The binaries are passed as artifacts, which are meant for files
+  between the jobs of one run (the cache is for reuse across runs):
+  `actions/upload-artifact` v7.0.2 (`operator-binary`, `sidecar-binary`,
+  kept one day, `if-no-files-found: error`), and every Kind job downloads
+  them with `actions/download-artifact` v8.0.2. A missing artifact fails
+  the download step itself, by name, instead of a later `docker build`.
 - Artifacts do not keep file modes, and both Dockerfiles run the binary
   as the entrypoint without a `chmod`: a step sets `0755` after the
   download.
