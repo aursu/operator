@@ -9,8 +9,9 @@ had already pushed. A release could end up with the Operator image and
 without its sidecar, or the reverse, and a Tenant on that release would
 not start its pods.
 
-The first real tag, `v7.1.1-aursu.1` (2026-12-03, run 47190222422),
-showed the shape of it. Both images built and passed the version check;
+The first tag pushed (2026-12-03, run 47190222422, before this change;
+the tag was deleted and its name `v7.1.1-aursu.1` reused for the first
+published release) showed the shape of it. Both images built and passed the version check;
 both pushes were refused by GHCR (`denied: permission_denied:
 write_package`). Nothing was published only because both refusals came
 at the same step; had one package accepted the push, the release would
@@ -54,8 +55,12 @@ Not chosen:
 - actionlint 1.7.7: no findings.
 - This pull request runs the `image` stage (build and check of both
   images); `publish` is skipped on a pull request.
-- The `publish` stage runs on the next release tag. Before that tag, the
-  GHCR packages `aursu/minio/operator` and
-  `aursu/minio/operator-sidecar` need write access for this repository
-  (package settings, "Manage Actions access"): they existed before the
-  workflow and are not linked to it.
+- The GHCR packages `aursu/minio/operator` and
+  `aursu/minio/operator-sidecar` existed before the workflow and were
+  not linked to this repository; they got write access for it (package
+  settings, "Manage Actions access", 2026-12-03).
+- The `publish` stage on a real tag: `v7.1.1-aursu.2` on this change's
+  merge (run 47202689908, 2026-12-03) built and checked both images,
+  then pushed both. That tag and its images were deleted afterwards, to
+  start the releases again from `v7.1.1-aursu.1` with notes 08 and 10
+  included.
