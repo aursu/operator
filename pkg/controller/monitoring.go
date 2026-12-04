@@ -90,6 +90,52 @@ func applyClusterHealth(tenant *miniov2.Tenant, result madmin.HealthResult, err 
 	}
 }
 
+// countDrives counts the drives of StorageInfo: online (state "ok", healing ones
+// included), offline (any other state) and healing (the drive's healing flag). The
+// cluster health check reports healing drives only for maintenance calls, so the
+// count from StorageInfo is the one the status can use.
+func countDrives(disks []madmin.Disk) (online, offline, healing int32) {
+	for _, disk := range disks {
+		if disk.State == madmin.DriveStateOk {
+			online++
+		} else {
+			offline++
+		}
+		if disk.Healing {
+			healing++
+		}
+	}
+	return online, offline, healing
+}
+
+// copyHealthFields copies what the health check computes from one status to another.
+func copyHealthFields(dst, src *miniov2.TenantStatus) {
+	dst.HealthStatus = src.HealthStatus
+	dst.HealthMessage = src.HealthMessage
+	dst.WriteQuorum = src.WriteQuorum
+	dst.DrivesOnline = src.DrivesOnline
+	dst.DrivesOffline = src.DrivesOffline
+	dst.DrivesHealing = src.DrivesHealing
+	dst.Usage = *src.Usage.DeepCopy()
+}
+
+// updateHealthStatus writes the tenant's status with the health just computed. On a
+// conflict (the main reconcile wrote the status meanwhile) it reads the latest
+// version, puts the health fields on it and writes once more. updatePoolStatus alone
+// would write the latest version's own status on a conflict and drop the health.
+func (c *Controller) updateHealthStatus(ctx context.Context, tenant *miniov2.Tenant) (*miniov2.Tenant, error) {
+	updated, err := c.updatePoolStatusWithRetry(ctx, tenant, false)
+	if err == nil || !k8serrors.IsConflict(err) {
+		return updated, err
+	}
+	latest, err := c.minioClientSet.MinioV2().Tenants(tenant.Namespace).Get(ctx, tenant.Name, metav1.GetOptions{})
+	if err != nil {
+		return nil, err
+	}
+	copyHealthFields(&latest.Status, &tenant.Status)
+	return c.updatePoolStatusWithRetry(ctx, latest, false)
+}
+
 // applyDriveHealth lowers the health status from the drive counts of StorageInfo:
 // yellow when drives are offline or healing, red when fewer drives are online than
 // the write quorum. It never raises the status: all drives online does not make a
@@ -162,6 +208,10 @@ func (c *Controller) updateHealthStatusForTenant(tenant *miniov2.Tenant) (*minio
 		return tenant, nil
 	}
 
+	// The status the tenant carries now. Until the drives are checked, a write shows
+	// no better status than this one.
+	storedStatus, storedMessage := tenant.Status.HealthStatus, tenant.Status.HealthMessage
+
 	tenantConfiguration, err := c.getTenantCredentials(context.Background(), tenant)
 	if err != nil {
 		return nil, err
@@ -191,7 +241,7 @@ func (c *Controller) updateHealthStatusForTenant(tenant *miniov2.Tenant) (*minio
 		// record the failed check (red) and stop: without the cluster health the rest
 		// of the checks cannot make the status better
 		klog.Infof("'%s/%s' Failed to get cluster health: %v", tenant.Namespace, tenant.Name, err)
-		if tenantUpdate, err := c.updatePoolStatus(context.Background(), tenant); err != nil {
+		if tenantUpdate, err := c.updateHealthStatus(context.Background(), tenant); err != nil {
 			klog.Infof("'%s/%s' Can't update tenant status: %v", tenant.Namespace, tenant.Name, err)
 		} else {
 			tenant = tenantUpdate
@@ -217,10 +267,17 @@ func (c *Controller) updateHealthStatusForTenant(tenant *miniov2.Tenant) (*minio
 		degradeHealth(tenant, miniov2.HealthStatusYellow, "")
 	}
 
-	// partial status update, since the storage info might take a while
-	if tenantUpdate, err := c.updatePoolStatus(context.Background(), tenant); err != nil {
+	// partial status update, since the storage info might take a while: a worse status
+	// shows at once, a better one only after the drives are checked (no green written
+	// before a slow StorageInfo that ends yellow)
+	partial := tenant.DeepCopy()
+	degradeHealth(partial, storedStatus, storedMessage)
+	if tenantUpdate, err := c.updateHealthStatus(context.Background(), partial); err != nil {
 		klog.Infof("'%s/%s' Can't update tenant status: %v", tenant.Namespace, tenant.Name, err)
 	} else {
+		// go on from the written object (its resource version), with the status computed
+		tenantUpdate.Status.HealthStatus = tenant.Status.HealthStatus
+		tenantUpdate.Status.HealthMessage = tenant.Status.HealthMessage
 		tenant = tenantUpdate
 	}
 
@@ -228,8 +285,15 @@ func (c *Controller) updateHealthStatusForTenant(tenant *miniov2.Tenant) (*minio
 	defer cancel()
 	storageInfo, err := adminClnt.StorageInfo(srvInfoCtx)
 	if err != nil {
-		// show the error and continue
+		// without the drives the status is not raised above the stored one; a status
+		// other than green is checked again in a second
 		klog.Infof("'%s/%s' Failed to get storage info: %v", tenant.Namespace, tenant.Name, err)
+		degradeHealth(tenant, storedStatus, storedMessage)
+		if tenantUpdate, err := c.updateHealthStatus(context.Background(), tenant); err != nil {
+			klog.Infof("'%s/%s' Can't update tenant status: %v", tenant.Namespace, tenant.Name, err)
+		} else {
+			tenant = tenantUpdate
+		}
 		return tenant, nil
 	}
 
@@ -288,22 +352,17 @@ bailout:
 	tenant.Status.Usage.Capacity = safeToInt64(capacity)
 	tenant.Status.Usage.Usage = safeToInt64(usage)
 
-	var onlineDisks, offlineDisks int32
-	for _, disk := range storageInfo.Disks {
-		if disk.State == madmin.DriveStateOk {
-			onlineDisks++
-		} else {
-			offlineDisks++
-		}
-	}
-
+	onlineDisks, offlineDisks, healingDisks := countDrives(storageInfo.Disks)
 	tenant.Status.DrivesOnline = onlineDisks
 	tenant.Status.DrivesOffline = offlineDisks
+	tenant.Status.DrivesHealing = max(tenant.Status.DrivesHealing, healingDisks)
 
 	applyDriveHealth(tenant)
 
-	if tenant, err = c.updatePoolStatus(context.Background(), tenant); err != nil {
+	if tenantUpdate, err := c.updateHealthStatus(context.Background(), tenant); err != nil {
 		klog.Infof("'%s/%s' Can't update tenant status: %v", tenant.Namespace, tenant.Name, err)
+	} else {
+		tenant = tenantUpdate
 	}
 
 	// Store the usage reported by the tiers

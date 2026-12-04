@@ -127,8 +127,10 @@ Measured on a test cluster with `v7.1.1-aursu.3`; the fixes are not decided yet.
    the StatefulSet replaces the next pod as soon as the previous one runs, without
    waiting for the cluster. Right after the last pod, `/minio/health/cluster` can
    return 503 and writes fail (`Storage resources are insufficient for the write
-   operation`); the tenant's health stays `green`. Applies to every rolling
-   restart: the Operator upgrade above, and the fallback of issue 2.
+   operation`); with `v7.1.1-aursu.3` the tenant's health stays `green`, from
+   `v7.1.1-aursu.4` it shows the failed cluster check ([note
+   12](notes/12-tenant-health-status.md)). Applies to every rolling restart: the
+   Operator upgrade above, and the fallback of issue 2.
 2. **Changing a tenant's `spec.image` does not update in place.** The Operator
    tries MinIO's in-place update first, which needs `minio.minisig` in the image;
    the fork's MinIO images do not ship it (`Tar file contains only 2 out of 3

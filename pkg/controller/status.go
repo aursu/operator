@@ -82,7 +82,10 @@ func (c *Controller) updatePoolStatusWithRetry(ctx context.Context, tenant *mini
 	// which is ideal for ensuring nothing other than resource status has been updated.
 	opts := metav1.UpdateOptions{}
 	t, err := c.minioClientSet.MinioV2().Tenants(tenant.Namespace).UpdateStatus(ctx, tenantCopy, opts)
-	t.EnsureDefaults()
+	if err == nil {
+		// a failed update may return no object
+		t.EnsureDefaults()
+	}
 	if err != nil {
 		// if rejected due to conflict, get the latest tenant and retry once
 		if k8serrors.IsConflict(err) && retry {
