@@ -37,7 +37,75 @@ const (
 	HealthHealingMessage = "Healing"
 	// HealthReduceAvailabilityMessage some drives are offline
 	HealthReduceAvailabilityMessage = "Reduced Availability"
+	// HealthCheckFailedMessage means the Operator could not get the tenant's cluster health
+	HealthCheckFailedMessage = "Health check failed"
 )
+
+// healthSeverity orders the health statuses: green < yellow < red. A status not set
+// yet counts as green.
+func healthSeverity(status miniov2.HealthStatus) int {
+	switch status {
+	case miniov2.HealthStatusRed:
+		return 2
+	case miniov2.HealthStatusYellow:
+		return 1
+	default:
+		return 0
+	}
+}
+
+// degradeHealth makes the tenant's health status worse, never better: the cluster
+// health check sets the baseline, and the checks after it (pods, drives) may only
+// lower it. A status at the same level gets the message if it has none.
+func degradeHealth(tenant *miniov2.Tenant, status miniov2.HealthStatus, message string) {
+	current := tenant.Status.HealthStatus
+	switch {
+	case healthSeverity(status) > healthSeverity(current):
+		tenant.Status.HealthStatus = status
+		tenant.Status.HealthMessage = message
+	case healthSeverity(status) == healthSeverity(current) && tenant.Status.HealthMessage == "":
+		tenant.Status.HealthMessage = message
+	}
+}
+
+// applyClusterHealth sets the baseline health status from the cluster health check:
+// green when the tenant's servers report write quorum, red when they do not, and red
+// when the check itself failed - an Operator that cannot reach the tenant does not
+// know it is healthy, and keeping the previous status would show green while the
+// Service does not answer.
+func applyClusterHealth(tenant *miniov2.Tenant, result madmin.HealthResult, err error) {
+	if err != nil {
+		tenant.Status.HealthStatus = miniov2.HealthStatusRed
+		tenant.Status.HealthMessage = HealthCheckFailedMessage
+		return
+	}
+	tenant.Status.DrivesHealing = int32(result.HealingDrives)
+	tenant.Status.WriteQuorum = int32(result.WriteQuorum)
+	if result.Healthy {
+		tenant.Status.HealthStatus = miniov2.HealthStatusGreen
+		tenant.Status.HealthMessage = ""
+	} else {
+		tenant.Status.HealthStatus = miniov2.HealthStatusRed
+		tenant.Status.HealthMessage = HealthUnavailableMessage
+	}
+}
+
+// applyDriveHealth lowers the health status from the drive counts of StorageInfo:
+// yellow when drives are offline or healing, red when fewer drives are online than
+// the write quorum. It never raises the status: all drives online does not make a
+// tenant green whose cluster health check failed.
+func applyDriveHealth(tenant *miniov2.Tenant) {
+	if tenant.Status.DrivesOffline > 0 || tenant.Status.DrivesHealing > 0 {
+		message := HealthReduceAvailabilityMessage
+		if tenant.Status.DrivesHealing > 0 {
+			message = HealthHealingMessage
+		}
+		degradeHealth(tenant, miniov2.HealthStatusYellow, message)
+	}
+	if tenant.Status.DrivesOnline < tenant.Status.WriteQuorum {
+		degradeHealth(tenant, miniov2.HealthStatusRed, HealthUnavailableMessage)
+	}
+}
 
 // recurrentTenantStatusMonitor loop that checks every N minutes for tenants health
 func (c *Controller) recurrentTenantStatusMonitor(ctx context.Context) {
@@ -118,21 +186,17 @@ func (c *Controller) updateHealthStatusForTenant(tenant *miniov2.Tenant) (*minio
 
 	// get cluster health for tenant
 	healthResult, err := aClnt.Healthy(hctx, madmin.HealthOpts{})
+	applyClusterHealth(tenant, healthResult, err)
 	if err != nil {
-		// show the error and continue
+		// record the failed check (red) and stop: without the cluster health the rest
+		// of the checks cannot make the status better
 		klog.Infof("'%s/%s' Failed to get cluster health: %v", tenant.Namespace, tenant.Name, err)
+		if tenantUpdate, err := c.updatePoolStatus(context.Background(), tenant); err != nil {
+			klog.Infof("'%s/%s' Can't update tenant status: %v", tenant.Namespace, tenant.Name, err)
+		} else {
+			tenant = tenantUpdate
+		}
 		return tenant, nil
-	}
-
-	tenant.Status.DrivesHealing = int32(healthResult.HealingDrives)
-	tenant.Status.WriteQuorum = int32(healthResult.WriteQuorum)
-
-	if healthResult.Healthy {
-		tenant.Status.HealthStatus = miniov2.HealthStatusGreen
-		tenant.Status.HealthMessage = ""
-	} else {
-		tenant.Status.HealthStatus = miniov2.HealthStatusRed
-		tenant.Status.HealthMessage = HealthUnavailableMessage
 	}
 
 	// check all the tenant pods, if at least 1 is not running, we go yellow
@@ -149,8 +213,8 @@ func (c *Controller) updateHealthStatusForTenant(tenant *miniov2.Tenant) (*minio
 			allPodsRunning = false
 		}
 	}
-	if !allPodsRunning && tenant.Status.HealthStatus != miniov2.HealthStatusRed {
-		tenant.Status.HealthStatus = miniov2.HealthStatusYellow
+	if !allPodsRunning {
+		degradeHealth(tenant, miniov2.HealthStatusYellow, "")
 	}
 
 	// partial status update, since the storage info might take a while
@@ -236,24 +300,7 @@ bailout:
 	tenant.Status.DrivesOnline = onlineDisks
 	tenant.Status.DrivesOffline = offlineDisks
 
-	if tenant.Status.DrivesOffline > 0 || tenant.Status.DrivesHealing > 0 {
-		tenant.Status.HealthStatus = miniov2.HealthStatusYellow
-		if tenant.Status.DrivesHealing > 0 {
-			tenant.Status.HealthMessage = HealthHealingMessage
-		} else {
-			tenant.Status.HealthMessage = HealthReduceAvailabilityMessage
-		}
-	}
-	if tenant.Status.DrivesOnline < tenant.Status.WriteQuorum {
-		tenant.Status.HealthStatus = miniov2.HealthStatusRed
-		tenant.Status.HealthMessage = HealthUnavailableMessage
-	}
-
-	// only if no disks are offline and we are not healing, we are green
-	if tenant.Status.DrivesOffline == 0 && tenant.Status.DrivesHealing == 0 {
-		tenant.Status.HealthStatus = miniov2.HealthStatusGreen
-		tenant.Status.HealthMessage = ""
-	}
+	applyDriveHealth(tenant)
 
 	if tenant, err = c.updatePoolStatus(context.Background(), tenant); err != nil {
 		klog.Infof("'%s/%s' Can't update tenant status: %v", tenant.Namespace, tenant.Name, err)
