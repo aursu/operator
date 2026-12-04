@@ -6,31 +6,32 @@ tenant:
   # Change this to match your preferred MinIO Tenant name.
   name: myminio
   ###
-  # Specify the Operator container image to use for the deployment.
-  # ``image.tag`` 
-  # For example, the following sets the image to the ``quay.io/minio/operator`` repo and the v7.1.1 tag.
+  # Specify the MinIO container image to use for the Tenant.
+  # ``image.tag``
+  # The default is the latest release of the aursu/minio server fork; upstream's
+  # images are no longer served.
   # The container pulls the image if not already present:
   #
   # .. code-block:: yaml
-  # 
+  #
   #    image:
-  #       repository: quay.io/minio/minio
-  #       tag: RELEASE.2025-04-08T15-41-24Z
+  #       repository: ghcr.io/aursu/minio
+  #       tag: RELEASE.2026-12-03T07-45-06Z.aursu.8
   #       pullPolicy: IfNotPresent
   #
   # The chart also supports specifying an image based on digest value:
-  # 
+  #
   # .. code-block:: yaml
-  # 
+  #
   #    image:
-  #       repository: quay.io/minio/minio@sha256
-  #       digest: 28c80b379c75242c6fe793dfbf212f43c602140a0de5ebe3d9c2a3a7b9f9f983
+  #       repository: ghcr.io/aursu/minio@sha256
+  #       digest: <digest of the release, without "sha256:">
   #       pullPolicy: IfNotPresent
   #
   #
   image:
-    repository: quay.io/minio/minio
-    tag: RELEASE.2025-04-08T15-41-24Z
+    repository: ghcr.io/aursu/minio
+    tag: RELEASE.2026-12-03T07-45-06Z.aursu.8
     pullPolicy: IfNotPresent
   ###
   #

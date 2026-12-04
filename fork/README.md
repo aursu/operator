@@ -26,3 +26,4 @@ was archived upstream after commit `34dc398` (2025-10-09; last release
 | 08 | [config.env is replaced in one step, from the newest state](notes/08-config-env-atomic-write.md) |
 | 09 | [A release publishes both images or none](notes/09-release-publish-after-both.md) |
 | 10 | [Kind tests run the images a release is built from](notes/10-kind-release-images.md) |
+| 11 | [Default images: the fork's own, or ones that are still served](notes/11-default-images.md) |

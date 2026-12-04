@@ -29,6 +29,7 @@ import (
 	"github.com/minio/pkg/env"
 
 	"github.com/minio/operator/pkg"
+	"github.com/minio/operator/pkg/resources/statefulsets"
 
 	"k8s.io/client-go/tools/clientcmd"
 
@@ -92,8 +93,14 @@ func StartOperator(kubeconfig string) {
 		return
 	}
 
+	// Before anything else: without a sidecar image no tenant pod can be built.
+	sidecarImage, sidecarSource, err := statefulsets.SidecarImage()
+	if err != nil {
+		klog.Fatalf("Sidecar image: %v", err)
+	}
+	klog.Infof("Sidecar image for tenant pods: %s (from %s)", sidecarImage, sidecarSource)
+
 	var cfg *rest.Config
-	var err error
 
 	if token := env.Get("DEV_MODE", ""); token == "on" {
 		klog.Info("DEV_MODE present, running dev mode")
