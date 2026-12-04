@@ -11,6 +11,7 @@ was archived upstream after commit `34dc398` (2025-10-09; last release
 - Changes go into `master` by pull request; each one has a note in
   [`notes/`](notes/) that says what was wrong, what changed and how it was
   tested.
+- Installing with Argo CD, and known issues: [`install.md`](install.md).
 
 ## Notes
 
