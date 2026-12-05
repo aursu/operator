@@ -93,8 +93,12 @@ func Validate(tenantName string) {
 		os.Exit(1)
 	}
 
+	// Without the file MinIO would start without the tenant's configuration: stop
+	// here, the init container fails and the kubelet runs it again.
 	if err := common.WriteConfigFile(miniov2.CfgFile, fileContents); err != nil {
 		log.Println(err)
+		log.Println("MinIO won't start")
+		os.Exit(1)
 	}
 }
 
