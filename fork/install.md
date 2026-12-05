@@ -63,9 +63,11 @@ spec:
 
 - **`targetRevision` is the tag**, not `master`. An upgrade is a change of this
   line.
-- **`ServerSideApply=true`.** The `Tenant` CRD is about 245 KiB. Client-side apply
-  keeps a copy of every object in the `last-applied-configuration` annotation,
-  whose limit is 256 KiB; server-side apply does not.
+- **`ServerSideApply=true`.** Recommended for the CRDs: the `Tenant` CRD is about
+  245 KiB of YAML, and client-side apply keeps a copy of every object in the
+  `last-applied-configuration` annotation (limit 256 KiB). Today the copy fits
+  (about 95 KB of compact JSON; the fork's kind tests apply the CRDs client-side),
+  server-side apply keeps no copy at all.
 - **`releaseName`.** The chart puts the release name into the Operator
   Deployment's selector (`app.kubernetes.io/instance`), and a selector cannot be
   changed. When Argo CD takes over an Operator installed with Helm, set
@@ -113,21 +115,21 @@ kubectl -n <tenant namespace> get pods -l v1.min.io/tenant=<tenant> \
 
 ## Replacing an upstream Operator
 
-Tested from upstream `v6.0.3` and `v7.0.0`. The fork's sidecar differs from the upstream one, so **every tenant pod is
-restarted once** when the fork's Operator takes over: the StatefulSet replaces the
-pods one at a time (about 10 s each on a test cluster). Data and the tenant's
-configuration are kept. After the restart, `spec.env[].valueFrom` values reach
-`config.env` ([note 01](notes/01-sidecar-env-valuefrom.md)); with the upstream
-sidecar they were written empty.
+**[upgrade.md](upgrade.md)**: the audit before, the order of the steps, the checks
+after, and what to do when it goes wrong. In short: the fork's sidecar differs from
+the upstream one, so **every tenant pod is restarted once** when the fork's
+Operator takes over; data and the tenant's configuration are kept, and
+`spec.env[].valueFrom` values reach `config.env` ([note
+01](notes/01-sidecar-env-valuefrom.md)), which the upstream sidecar wrote empty.
+The restart changes the configuration (the client secret goes from empty to its
+value; upstream's signing key leaves `config.env`, [note
+14](notes/14-no-upstream-minisign-key.md)), so the tenant does not accept writes
+for a while: plan a maintenance window.
 
-Plan this as a maintenance window: the restart changes the configuration (the
-client secret goes from empty to its value), which gives the short write window of
-"Servers that restart" below.
-
-Upgrading from an earlier release of this fork is the same: the sidecar changes, so
-every tenant pod restarts once. From `v7.1.1-aursu.4` and older to `.5` the
-configuration changes as well (an upstream signing key leaves `config.env`, [note
-14](notes/14-no-upstream-minisign-key.md)), so expect the same short window.
+Upgrading from an earlier release of this fork: the sidecar changes, so every
+tenant pod restarts once. From `v7.1.1-aursu.4` and older to `.5` the
+configuration changes as well (the signing key), with the same window; see the end
+of [upgrade.md](upgrade.md).
 
 **Before such an upgrade, check the tenants' `spec.readiness`.** A Tenant whose
 readiness probe asks `/minio/health/cluster` stops a roll that changes the
@@ -159,7 +161,10 @@ measured with 4.
 2. **The MinIO image changes** (`spec.image`): the Operator first tries MinIO's
    in-place update, which needs a signed binary in the image; the fork's images do
    not carry one, so it falls back to a rolling update of the StatefulSet. Old and
-   new versions run side by side while it lasts, and writes fail for 10–30 s, as in 1.
+   new versions run side by side while it lasts, and the restarted servers wait for
+   each other as in the rule above: writes failed for 10–35 s on the test cluster.
+   Deleting all pods at once after the StatefulSet has been updated shortens it to
+   about 10 s ([upgrade.md](upgrade.md), 2.4).
 3. **The configuration changes** (`spec.env`, the configuration Secret, a Secret a
    `valueFrom` refers to): the new values reach `config.env` of every pod within
    seconds, but a running server keeps the environment it started with. They take
