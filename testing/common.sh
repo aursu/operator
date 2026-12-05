@@ -749,6 +749,29 @@ function destroy_kind() {
   fi
 }
 
+# usage: check_informer_bookmarks <tenant-namespace> <tenant-name>
+# Fails the test when an informer of the Operator or of the tenant's sidecars
+# never syncs: client-go's streaming list then logs "event bookmark expired"
+# every 10 s (fork/notes/13-pod-informer-watchlist.md,
+# fork/notes/16-ci-release-versions-bookmarks.md). Called once the tenant is
+# Initialized, so the Operator has run for well over 10 s.
+function check_informer_bookmarks() {
+  local found pod
+  found=$(
+    for pod in $(kubectl -n minio-operator get pods -o name); do
+      kubectl -n minio-operator logs "$pod" --all-containers --prefix
+    done 2>&1 | grep 'event bookmark expired'
+    for pod in $(kubectl -n "$1" get pods -l "v1.min.io/tenant=$2" -o name); do
+      kubectl -n "$1" logs "$pod" -c sidecar --prefix
+    done 2>&1 | grep 'event bookmark expired'
+  ) || true
+  if [[ -n $found ]]; then
+    echo "$found" | head -n 5
+    die "an informer did not sync (event bookmark expired)"
+  fi
+  echo "check_informer_bookmarks(): no informer waiting for its bookmark"
+}
+
 function check_tenant_status() {
   # Check MinIO is accessible
   # $1 namespace
@@ -780,6 +803,8 @@ function check_tenant_status() {
     print_tenant_diagnostics "$1" "v1.min.io/tenant=$2"
     die "tenant $2 in $1 was not initialized"
   fi
+
+  check_informer_bookmarks "$1" "$2"
 
   if [ $# -ge 4 ]; then
     echo "Fourth argument provided, then get secrets from helm"

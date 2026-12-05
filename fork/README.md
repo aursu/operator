@@ -32,3 +32,4 @@ was archived upstream after commit `34dc398` (2025-10-09; last release
 | 13 | [The pod informer receives pod events again](notes/13-pod-informer-watchlist.md) |
 | 14 | [No upstream signing key in the tenant's configuration](notes/14-no-upstream-minisign-key.md) |
 | 15 | [Health check writes: the healing count, unchanged writes, the validator](notes/15-health-check-writes.md) |
+| 16 | [CI: release versions checked against the tag, informers checked in kind tests](notes/16-ci-release-versions-bookmarks.md) |
