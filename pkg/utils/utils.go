@@ -17,38 +17,34 @@
 package utils
 
 import (
-	"context"
 	"fmt"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/watch"
+	coreinformers "k8s.io/client-go/informers/core/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/klog/v2"
 )
 
-// NewPodInformer creates a Shared Index Pod Informer matching the labelSelector string
+// NewPodInformer creates a Shared Index Pod Informer matching the labelSelector string.
+//
+// It is client-go's generated pod informer with the label selector added to the list
+// options. The hand-written ListWatch it replaces dropped the options the reflector
+// passes: with the WatchListClient feature (on by default since client-go 0.35) the
+// initial list is a watch with sendInitialEvents, and without those options the API
+// server never sends the bookmark that ends it, so the informer never synced and no
+// pod event reached the Operator (fork note 13).
 func NewPodInformer(kubeClientSet kubernetes.Interface, labelSelectorString string) cache.SharedIndexInformer {
-	return cache.NewSharedIndexInformer(
-		&cache.ListWatch{
-			ListFunc: func(_ metav1.ListOptions) (runtime.Object, error) {
-				return kubeClientSet.CoreV1().Pods("").List(context.Background(), metav1.ListOptions{
-					LabelSelector: labelSelectorString,
-				})
-			},
-			WatchFunc: func(_ metav1.ListOptions) (watch.Interface, error) {
-				return kubeClientSet.CoreV1().Pods("").Watch(context.Background(), metav1.ListOptions{
-					LabelSelector: labelSelectorString,
-				})
-			},
-		},
-		&corev1.Pod{},  // Resource type
+	return coreinformers.NewFilteredPodInformer(
+		kubeClientSet,
+		metav1.NamespaceAll,
 		time.Second*30, // Resync period
 		cache.Indexers{
 			cache.NamespaceIndex: cache.MetaNamespaceIndexFunc, // Index by namespace
+		},
+		func(options *metav1.ListOptions) {
+			options.LabelSelector = labelSelectorString
 		},
 	)
 }
