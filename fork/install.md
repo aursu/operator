@@ -1,22 +1,26 @@
 # Installing the fork's Operator with Argo CD
 
-How to install a release of this fork, `v7.1.1-aursu.<N>`, with Argo CD, and what
-to expect when it replaces an upstream MinIO Operator. Written for
-`v7.1.1-aursu.3`. For a later release, change the tag; the chart follows it.
+How to install a release of this fork, `v7.1.1-aursu.<N>`, with Argo CD, what to
+expect when it replaces an upstream MinIO Operator, and how tenants behave when their
+servers restart. Written for `v7.1.1-aursu.5`. For a later release, change the tag;
+the chart follows it.
 
 ## What gets installed
 
 | Part | Source |
 |---|---|
 | Chart | `helm/operator` in this repository, at the release tag. Charts are not published to a Helm or OCI registry yet: install from git. |
-| Operator image | `ghcr.io/aursu/minio/operator:v7.1.1-aursu.3`, `sha256:e095f5e35a9d9fd4f9cb5272a1d9cc23b9a4e10dd6a85d309307d060de155d0d` |
-| Sidecar image (init container and sidecar of every tenant pod) | `ghcr.io/aursu/minio/operator-sidecar:v7.1.1-aursu.3`, `sha256:2cd5cf88c72ac47f2029aabebd8289ccdec52e77288a9886115cbda9cfd55b5e`. The Operator picks it from its own release tag ([note 11](notes/11-default-images.md)); `operator.sidecarImage` is empty by default. |
+| Operator image | `ghcr.io/aursu/minio/operator:v7.1.1-aursu.5` |
+| Sidecar image (init container and sidecar of every tenant pod) | `ghcr.io/aursu/minio/operator-sidecar:v7.1.1-aursu.5`. The Operator picks it from its own release tag ([note 11](notes/11-default-images.md)); `operator.sidecarImage` is empty by default. |
 | Default MinIO image for new tenants | `ghcr.io/aursu/minio:RELEASE.2026-12-03T07-45-06Z.aursu.8` |
 | CRDs | `Tenant` and `PolicyBinding`, rendered by the chart (`operator.installCRDs: true`) |
 
 The repository and all three images are public: Argo CD needs no repository
 credentials and the nodes need no image pull secret. The images are built for
-`linux/amd64` only.
+`linux/amd64` only. A release publishes both Operator images under its tag or
+neither ([note 09](notes/09-release-publish-after-both.md)); their digests:
+`docker buildx imagetools inspect ghcr.io/aursu/minio/operator:<tag>` (and
+`.../operator-sidecar:<tag>`).
 
 ## Requirements
 
@@ -43,7 +47,7 @@ spec:
   source:
     repoURL: https://github.com/aursu/operator
     path: helm/operator
-    targetRevision: v7.1.1-aursu.3
+    targetRevision: v7.1.1-aursu.5
     helm:
       # Must equal the release name of an existing installation; see below.
       releaseName: operator
@@ -78,10 +82,10 @@ To pin the release's images by digest rather than by tag:
         operator:
           image:
             repository: ghcr.io/aursu/minio/operator@sha256
-            digest: e095f5e35a9d9fd4f9cb5272a1d9cc23b9a4e10dd6a85d309307d060de155d0d
+            digest: <digest of the operator image, without "sha256:">
           sidecarImage:
             repository: ghcr.io/aursu/minio/operator-sidecar@sha256
-            digest: 2cd5cf88c72ac47f2029aabebd8289ccdec52e77288a9886115cbda9cfd55b5e
+            digest: <digest of the sidecar image of the same release>
 ```
 
 Set both, or neither: once `sidecarImage` is set, the Operator uses it as given
@@ -97,7 +101,7 @@ kubectl -n minio-operator logs deployment/minio-operator | grep 'Sidecar image'
 The log line must read:
 
 ```
-Sidecar image for tenant pods: ghcr.io/aursu/minio/operator-sidecar:v7.1.1-aursu.3 (from operator release v7.1.1-aursu.3)
+Sidecar image for tenant pods: ghcr.io/aursu/minio/operator-sidecar:v7.1.1-aursu.5 (from operator release v7.1.1-aursu.5)
 ```
 
 Then, for each tenant, every pod runs the sidecar of the release:
@@ -116,32 +120,72 @@ configuration are kept. After the restart, `spec.env[].valueFrom` values reach
 `config.env` ([note 01](notes/01-sidecar-env-valuefrom.md)); with the upstream
 sidecar they were written empty.
 
-Plan this as a maintenance window, because of the first known issue below.
+Plan this as a maintenance window: the restart changes the configuration (the
+client secret goes from empty to its value), which gives the short write window of
+"Servers that restart" below.
 
-## Known issues
+Upgrading from an earlier release of this fork is the same: the sidecar changes, so
+every tenant pod restarts once. From `v7.1.1-aursu.4` and older to `.5` the
+configuration changes as well (an upstream signing key leaves `config.env`, [note
+14](notes/14-no-upstream-minisign-key.md)), so expect the same short window.
 
-Measured on a test cluster with `v7.1.1-aursu.3`; the fixes are not decided yet.
+## Servers that restart
 
-1. **A tenant can lack quorum for 20–30 s after a rolling restart, while the
-   Operator reports it healthy.** The MinIO container has no readiness probe, so
-   the StatefulSet replaces the next pod as soon as the previous one runs, without
-   waiting for the cluster. Right after the last pod, `/minio/health/cluster` can
-   return 503 and writes fail (`Storage resources are insufficient for the write
-   operation`); with `v7.1.1-aursu.3` the tenant's health stays `green`, from
-   `v7.1.1-aursu.4` it shows the failed cluster check ([note
-   12](notes/12-tenant-health-status.md)). Applies to every rolling restart: the
-   Operator upgrade above, and the fallback of issue 2.
-2. **Changing a tenant's `spec.image` does not update in place.** The Operator
-   tries MinIO's in-place update first, which needs `minio.minisig` in the image;
-   the fork's MinIO images do not ship it (`Tar file contains only 2 out of 3
-   files`). The Operator then falls back to a rolling update of the StatefulSet;
-   old and new versions run side by side for about as long as the restart takes.
-3. **A MinIO pod that starts while the OpenID provider is unreachable is half
-   up.** It serves S3 to the root user, but the console does not listen and IAM
-   users are refused (`IAM sub-system not initialized yet`) until the provider is
-   reachable again; it recovers within seconds of that. Pods that were already
-   running are not affected. If every pod restarts during an outage of the OpenID
-   provider, the way in is `mc` with the root credentials.
+How a tenant behaves when its MinIO servers restart, as measured on a test cluster
+(4 servers × 2 drives). It is MinIO's own behaviour; the Operator does not change it.
+
+**Rule of MinIO.** A server starting up compares its binary and every `MINIO_*`
+variable (except the root credentials and a few others) with its peers, and goes on
+only when at least half of them have the same. So a change of the MinIO image or of
+the configuration does not roll smoothly: the first restarted server waits until a
+second one has the same, and in between the tenant can lack write quorum.
+
+1. **Restarts with the same binary and configuration** (a node reboot, a pod moved,
+   an Operator upgrade that changes only the sidecar): the StatefulSet replaces the
+   pods one at a time. Each server needs some seconds to reconnect to its peers, so
+   writes can fail for a few seconds around each replacement and up to 10–30 s after
+   the last one.
+2. **The MinIO image changes** (`spec.image`): the Operator first tries MinIO's
+   in-place update, which needs a signed binary in the image; the fork's images do
+   not carry one, so it falls back to a rolling update of the StatefulSet. Old and
+   new versions run side by side while it lasts, and writes fail for 10–30 s, as in 1.
+3. **The configuration changes** (`spec.env`, the configuration Secret, a Secret a
+   `valueFrom` refers to): the new values reach `config.env` of every pod within
+   seconds, but a running server keeps the environment it started with. They take
+   effect when the servers restart. Restart all of them at once:
+   ```sh
+   kubectl -n <tenant namespace> delete pod -l v1.min.io/tenant=<tenant>
+   ```
+   The tenant is unavailable for about 20 s (19 s on the test cluster). Restarting
+   them one by one gives the window of 1 for each change.
+
+**Status.** During any of these the tenant's health is not green: yellow while a pod
+is not running, red when the cluster check fails, `currentState` `Waiting for Tenant
+to be healthy`; green again within seconds of the servers ([notes
+12](notes/12-tenant-health-status.md), [13](notes/13-pod-informer-watchlist.md)).
+
+**No readiness probe on `/minio/health/cluster`.** It would close the window of 1,
+but a server that starts with a new image or configuration is not healthy until a
+second one has the same, so with that probe the StatefulSet waits for it forever:
+an image change (2), and an Operator upgrade that changes the configuration (above),
+stop at the first pod. `spec.readiness` stays empty by default.
+
+### The OpenID provider (Keycloak) and restarts
+
+Running servers do not need the provider except for SSO logins: with it down they
+keep serving the console, S3 and IAM users. A server that **starts** while the
+provider is unreachable waits for it to initialize IAM: it serves S3 to the root user
+only; IAM users, service accounts (applications) and the console are refused until
+the provider is back, then it recovers within seconds.
+
+So restart MinIO (node maintenance, upgrades) only while the provider is reachable,
+and if it runs in the same cluster, bring it up first. To restart MinIO while the
+provider is down:
+
+1. add `MINIO_IDENTITY_OPENID_ENABLE=off` to the Tenant's `spec.env` (through Git
+   with Argo CD) and restart all pods at once as in 3: the servers start without
+   OpenID, everything except SSO works;
+2. when the provider is back, remove the variable and again restart all pods at once.
 
 ## Deleting
 
