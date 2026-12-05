@@ -85,7 +85,7 @@ To pin the release's images by digest rather than by tag:
             digest: <digest of the operator image, without "sha256:">
           sidecarImage:
             repository: ghcr.io/aursu/minio/operator-sidecar@sha256
-            digest: <digest of the sidecar image of the same release>
+            digest: <digest of the sidecar image of the same release, without "sha256:">
 ```
 
 Set both, or neither: once `sidecarImage` is set, the Operator uses it as given
@@ -129,16 +129,27 @@ every tenant pod restarts once. From `v7.1.1-aursu.4` and older to `.5` the
 configuration changes as well (an upstream signing key leaves `config.env`, [note
 14](notes/14-no-upstream-minisign-key.md)), so expect the same short window.
 
+**Before such an upgrade, check the tenants' `spec.readiness`.** A Tenant whose
+readiness probe asks `/minio/health/cluster` stops a roll that changes the
+configuration at its first pod, for good (see "No readiness probe" below):
+`kubectl get tenant -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}: {.spec.readiness.httpGet.path}{"\n"}{end}'`.
+Remove such a probe first, or restart that tenant's pods all at once when the roll
+stops.
+
 ## Servers that restart
 
 How a tenant behaves when its MinIO servers restart, as measured on a test cluster
 (4 servers × 2 drives). It is MinIO's own behaviour; the Operator does not change it.
 
 **Rule of MinIO.** A server starting up compares its binary and every `MINIO_*`
-variable (except the root credentials and a few others) with its peers, and goes on
-only when at least half of them have the same. So a change of the MinIO image or of
-the configuration does not roll smoothly: the first restarted server waits until a
-second one has the same, and in between the tenant can lack write quorum.
+variable (except the root credentials and a few others) with the other servers of
+the tenant, all pools together, and goes on only when at least half of them,
+`(N-1)/2` of N servers, have the same. So a change of the MinIO image or of the
+configuration does not roll smoothly: the restarted servers wait until that many
+others have restarted with the same, and in between the tenant can lack write
+quorum. With 4 servers that is the second one; with 8, the fourth; with 16, the
+eighth — the window grows with the number of servers. The windows below were
+measured with 4.
 
 1. **Restarts with the same binary and configuration** (a node reboot, a pod moved,
    an Operator upgrade that changes only the sidecar): the StatefulSet replaces the
@@ -157,7 +168,7 @@ second one has the same, and in between the tenant can lack write quorum.
    kubectl -n <tenant namespace> delete pod -l v1.min.io/tenant=<tenant>
    ```
    The tenant is unavailable for about 20 s (19 s on the test cluster). Restarting
-   them one by one gives the window of 1 for each change.
+   them one by one makes them wait as in the rule above.
 
 **Status.** During any of these the tenant's health is not green: yellow while a pod
 is not running, red when the cluster check fails, `currentState` `Waiting for Tenant
@@ -165,8 +176,9 @@ to be healthy`; green again within seconds of the servers ([notes
 12](notes/12-tenant-health-status.md), [13](notes/13-pod-informer-watchlist.md)).
 
 **No readiness probe on `/minio/health/cluster`.** It would close the window of 1,
-but a server that starts with a new image or configuration is not healthy until a
-second one has the same, so with that probe the StatefulSet waits for it forever:
+but a server that starts with a new image or configuration is not healthy until
+half of the others have the same, so with that probe the StatefulSet waits for it
+forever:
 an image change (2), and an Operator upgrade that changes the configuration (above),
 stop at the first pod. `spec.readiness` stays empty by default.
 
@@ -182,10 +194,15 @@ So restart MinIO (node maintenance, upgrades) only while the provider is reachab
 and if it runs in the same cluster, bring it up first. To restart MinIO while the
 provider is down:
 
-1. add `MINIO_IDENTITY_OPENID_ENABLE=off` to the Tenant's `spec.env` (through Git
-   with Argo CD) and restart all pods at once as in 3: the servers start without
-   OpenID, everything except SSO works;
-2. when the provider is back, remove the variable and again restart all pods at once.
+1. set `MINIO_IDENTITY_OPENID_ENABLE=off` in the Tenant's `spec.env` (change the
+   entry if it is there, add it if not; through Git with Argo CD) and restart all
+   pods at once as in 3. The servers start without OpenID: root, the built-in IAM
+   users and their service accounts work, and the console with them (measured).
+   Not checked: credentials that come from OpenID identities — STS credentials and
+   service accounts created by SSO users — expect them to be refused while OpenID
+   is off; SSO itself is off;
+2. when the provider is back, restore the previous value (or remove the entry) and
+   again restart all pods at once.
 
 ## Deleting
 
