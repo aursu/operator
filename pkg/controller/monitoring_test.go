@@ -47,12 +47,14 @@ func TestTenantHealthStatus(t *testing.T) {
 		name        string
 		previous    miniov2.HealthStatus // the status the tenant carries before the check
 		prevMessage string
+		prevHealing int32 // drivesHealing the tenant carries before the check
 		result      madmin.HealthResult
 		checkErr    error
 		podsRunning bool
 		drives      *drives // nil: StorageInfo failed, the drive step does not run
 		wantStatus  miniov2.HealthStatus
 		wantMessage string
+		wantHealing int32
 	}{
 		{
 			name:        "healthy, all drives online",
@@ -115,6 +117,7 @@ func TestTenantHealthStatus(t *testing.T) {
 			drives:      &drives{online: 8},
 			wantStatus:  miniov2.HealthStatusYellow,
 			wantMessage: HealthHealingMessage,
+			wantHealing: 1,
 		},
 		{
 			name:        "healthy, fewer drives online than the write quorum",
@@ -173,6 +176,7 @@ func TestTenantHealthStatus(t *testing.T) {
 			drives:      &drives{online: 8, healing: 2},
 			wantStatus:  miniov2.HealthStatusYellow,
 			wantMessage: HealthHealingMessage,
+			wantHealing: 2,
 		},
 		{
 			name:        "healthy, drives offline and healing: healing named",
@@ -181,6 +185,28 @@ func TestTenantHealthStatus(t *testing.T) {
 			drives:      &drives{online: 6, offline: 2, healing: 1},
 			wantStatus:  miniov2.HealthStatusYellow,
 			wantMessage: HealthHealingMessage,
+			wantHealing: 1,
+		},
+		{
+			name:        "previously healing, StorageInfo failed: count kept",
+			previous:    miniov2.HealthStatusYellow,
+			prevMessage: HealthHealingMessage,
+			prevHealing: 2,
+			result:      madmin.HealthResult{Healthy: true, WriteQuorum: 5},
+			podsRunning: true,
+			wantStatus:  miniov2.HealthStatusYellow,
+			wantMessage: HealthHealingMessage,
+			wantHealing: 2,
+		},
+		{
+			name:        "previously healing, drives healed: count back to 0, green",
+			previous:    miniov2.HealthStatusYellow,
+			prevMessage: HealthHealingMessage,
+			prevHealing: 2,
+			result:      madmin.HealthResult{Healthy: true, WriteQuorum: 5},
+			podsRunning: true,
+			drives:      &drives{online: 8},
+			wantStatus:  miniov2.HealthStatusGreen,
 		},
 	}
 	for _, tt := range tests {
@@ -188,6 +214,7 @@ func TestTenantHealthStatus(t *testing.T) {
 			tenant := &miniov2.Tenant{}
 			tenant.Status.HealthStatus = tt.previous
 			tenant.Status.HealthMessage = tt.prevMessage
+			tenant.Status.DrivesHealing = tt.prevHealing
 			storedStatus, storedMessage := tt.previous, tt.prevMessage
 
 			applyClusterHealth(tenant, tt.result, tt.checkErr)
@@ -198,7 +225,7 @@ func TestTenantHealthStatus(t *testing.T) {
 				if tt.drives != nil {
 					tenant.Status.DrivesOnline = tt.drives.online
 					tenant.Status.DrivesOffline = tt.drives.offline
-					tenant.Status.DrivesHealing = max(tenant.Status.DrivesHealing, tt.drives.healing)
+					tenant.Status.DrivesHealing = max(int32(tt.result.HealingDrives), tt.drives.healing)
 					applyDriveHealth(tenant)
 				} else {
 					// StorageInfo failed: not above the stored status
@@ -208,6 +235,9 @@ func TestTenantHealthStatus(t *testing.T) {
 
 			if tenant.Status.HealthStatus != tt.wantStatus || tenant.Status.HealthMessage != tt.wantMessage {
 				t.Errorf("got %q %q, want %q %q", tenant.Status.HealthStatus, tenant.Status.HealthMessage, tt.wantStatus, tt.wantMessage)
+			}
+			if tenant.Status.DrivesHealing != tt.wantHealing {
+				t.Errorf("drivesHealing %d, want %d", tenant.Status.DrivesHealing, tt.wantHealing)
 			}
 		})
 	}
@@ -268,5 +298,52 @@ func TestUpdateHealthStatusConflict(t *testing.T) {
 	}
 	if got.Status.CurrentState != "Initialized" {
 		t.Errorf("currentState %q, want the latest version's %q", got.Status.CurrentState, "Initialized")
+	}
+}
+
+// TestHealthWriter: a write that would not change the status last read or written is
+// not sent; a changed status is.
+func TestHealthWriter(t *testing.T) {
+	stored := &miniov2.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "t1", Namespace: "ns"}}
+	stored.Status.HealthStatus = miniov2.HealthStatusRed
+	stored.Status.HealthMessage = HealthUnavailableMessage
+	cs := fake.NewSimpleClientset(stored)
+	writes := 0
+	cs.PrependReactor("update", "tenants", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if action.GetSubresource() == "status" {
+			writes++
+		}
+		return false, nil, nil
+	})
+
+	c := &Controller{minioClientSet: cs}
+	tenant := stored.DeepCopy()
+	w := newHealthWriter(c, tenant)
+
+	// the check found what is stored: nothing to write
+	if _, err := w.write(context.Background(), tenant.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	if writes != 0 {
+		t.Errorf("unchanged status: %d writes, want 0", writes)
+	}
+
+	// green now: written once, then not again
+	tenant.Status.HealthStatus = miniov2.HealthStatusGreen
+	tenant.Status.HealthMessage = ""
+	for range 2 {
+		if _, err := w.write(context.Background(), tenant.DeepCopy()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if writes != 1 {
+		t.Errorf("changed status written %d times, want 1", writes)
+	}
+	got, err := cs.MinioV2().Tenants("ns").Get(context.Background(), "t1", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.HealthStatus != miniov2.HealthStatusGreen {
+		t.Errorf("stored status %q, want green", got.Status.HealthStatus)
 	}
 }
