@@ -75,7 +75,8 @@ note 01 fixed, and nothing reports it.
 - **A release check that the chart versions, `operator.image.tag` and
   the kustomize image equal the tag.** Without it they are raised by hand
   before each tag; a mismatch installs the previous Operator from the new
-  chart. Proposed separately.
+  chart. Proposed separately. (2026-12-05: done in note 16, the release
+  workflow's step "Versions in the charts and manifests".)
 - `DefaultMinIOImage` is raised by hand when the server fork releases: it
   is another repository, so there is no build stamp to follow.
 - `DefaultMinIOUpdateURL` pointed at `dl.min.io`, which no longer

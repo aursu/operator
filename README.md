@@ -1,6 +1,16 @@
 # MinIO Operator
 
-[![build](https://img.shields.io/badge/build-passing-green.svg)](https://github.com/minio/operator/actions) [![license](https://img.shields.io/badge/license-AGPL%20V3-blue)](https://github.com/minio/operator/blob/master/LICENSE)
+> **This is [aursu/operator](https://github.com/aursu/operator), a maintained fork of the
+> archived MinIO Operator.** Releases are the tags `v7.1.1-aursu.<N>`
+> ([tags](https://github.com/aursu/operator/tags)); images
+> `ghcr.io/aursu/minio/operator` and `ghcr.io/aursu/minio/operator-sidecar`; the charts are
+> installed from this repository, not from a Helm repository.
+> Install: [fork/install.md](fork/install.md). Upgrade from the upstream Operator or an
+> earlier fork release: [fork/upgrade.md](fork/upgrade.md). What the fork changes and why:
+> [fork/README.md](fork/README.md). The upstream text below is kept; where it installed
+> upstream's Operator, it now installs the fork's.
+
+[![build](https://img.shields.io/badge/build-passing-green.svg)](https://github.com/aursu/operator/actions) [![license](https://img.shields.io/badge/license-AGPL%20V3-blue)](https://github.com/aursu/operator/blob/master/LICENSE)
 
 [![MinIO](https://raw.githubusercontent.com/minio/minio/master/.github/logo.svg?sanitize=true)](https://min.io)
 
@@ -9,7 +19,7 @@ MinIO Kubernetes Operator supports deploying MinIO Tenants onto private and publ
 cloud infrastructures ("Hybrid" Cloud).
 
 This README provides a high level description of the MinIO Operator and
-quickstart instructions. See https://min.io/docs/minio/kubernetes/upstream/index.html for
+quickstart instructions. See https://aursu.github.io/minio/ for
 complete documentation on the MinIO Operator.
 
 ## Table of Contents
@@ -136,11 +146,16 @@ performance:
 
 The standard `kubectl` tool ships with support
 for [kustomize](https://kubernetes.io/docs/tasks/manage-kubernetes-objects/kustomization/) out of the box, so you can
-use that to install MiniO Operator.
+use that to install MiniO Operator. Replace `<release>` with the newest
+`v7.1.1-aursu.<N>` [tag](https://github.com/aursu/operator/tags):
 
 ```sh
-kubectl kustomize github.com/minio/operator\?ref=v7.1.1 | kubectl apply -f -
+kubectl apply --server-side -k 'github.com/aursu/operator?ref=<release>'
 ```
+
+Server-side apply is recommended for the large Tenant CRD, not required
+([fork/install.md](fork/install.md), "Requirements"). Helm and Argo CD:
+[fork/install.md](fork/install.md).
 
 Run the following command to verify the status of the Operator:
 
@@ -161,7 +176,7 @@ We provide a variety of examples for creating MinIO Tenants in the `examples` di
 4-node MinIO Tenant with 4 volumes per node:
 
 ```yaml
-kubectl apply -k github.com/minio/operator/examples/kustomization/base
+kubectl apply -k 'github.com/aursu/operator/examples/kustomization/base?ref=<release>'
 ```
 
 ### 3) Connect to the Tenant
@@ -215,17 +230,17 @@ Use of MinIO Operator is governed by the GNU AGPLv3 or later, found in the [LICE
 
 # Explore Further
 
-[MinIO Hybrid Cloud Storage Documentation](https://min.io/docs/minio/kubernetes/upstream/index.html)
+[MinIO Hybrid Cloud Storage Documentation](https://aursu.github.io/minio/)
 
-- [Deploy MinIO Operator on Kubernetes](https://min.io/docs/minio/kubernetes/upstream/operations/installation.html)
-- [Deploy a MinIO Tenant using the MinIO Plugin](https://min.io/docs/minio/kubernetes/upstream/operations/install-deploy-manage/deploy-minio-tenant.html)
-- [Configure TLS/SSL for MinIO Tenants](https://min.io/docs/minio/kubernetes/upstream/operations/network-encryption.html)
+- [Deploy MinIO Operator on Kubernetes](https://aursu.github.io/minio/operations/deployments/installation.html)
+- [Deploy a MinIO Tenant using the MinIO Plugin](https://aursu.github.io/minio/operations/deployments/k8s-deploy-minio-tenant-on-kubernetes.html)
+- [Configure TLS/SSL for MinIO Tenants](https://aursu.github.io/minio/operations/network-encryption.html)
 
-[Github Resources](https://github.com/minio/operator/blob/master/docs/)
+[Github Resources](https://github.com/aursu/operator/blob/master/docs/)
 
-- [Examples for MinIO Tenant Settings](https://github.com/minio/operator/blob/master/docs/examples.md)
-- [Custom Hostname Discovery](https://github.com/minio/operator/blob/master/docs/custom-name-templates.md)
-- [Apply PodSecurityPolicy](https://github.com/minio/operator/blob/master/docs/pod-security-policy.md)
-- [Deploy MinIO Tenant with KES](https://github.com/minio/operator/blob/master/docs/kes.md)
+- [Examples for MinIO Tenant Settings](https://github.com/aursu/operator/blob/master/docs/examples.md)
+- [Custom Hostname Discovery](https://github.com/aursu/operator/blob/master/docs/custom-name-templates.md)
+- [Apply PodSecurityPolicy](https://github.com/aursu/operator/blob/master/docs/pod-security-policy.md)
+- [Deploy MinIO Tenant with KES](https://github.com/aursu/operator/blob/master/docs/kes.md)
 - [Tenant API Documentation](docs/tenant_crd.adoc)
 - [Policy Binding API Documentation](docs/policybinding_crd.adoc)

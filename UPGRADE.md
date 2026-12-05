@@ -3,6 +3,9 @@ Upgrades
 
 In this document we will try to document relevant upgrade notes for the MinIO Operator.
 
+> **Fork:** upgrading to this fork from the upstream Operator, or between fork releases
+> `v7.1.1-aursu.<N>`: [fork/upgrade.md](fork/upgrade.md). The notes below are upstream's.
+
 v6.0.0
 ---
 

@@ -9,7 +9,7 @@ using the [Nginx Ingress Controller](https://kubernetes.github.io/ingress-nginx/
 ### Prerequisites
 
 - MinIO Operator up and running as explained in
-  the [document here](https://min.io/docs/minio/kubernetes/upstream/operations/installation.html).
+  the [document here](https://aursu.github.io/minio/operations/deployments/installation.html).
 - Nginx Ingress Controller installed and running as
   explained [here](https://kubernetes.github.io/ingress-nginx/deploy/).
 - Network routing rules that enable external client access to Kubernetes worker nodes. For example, this tutorial
@@ -18,14 +18,14 @@ using the [Nginx Ingress Controller](https://kubernetes.github.io/ingress-nginx/
 ### Create MinIO Tenant
 
 Create the MinIO tenant if one does not already exist.
-See [Deploy a MinIO Tenant using the MinIO Operator](https://min.io/docs/minio/kubernetes/upstream/operations/install-deploy-manage/deploy-minio-tenant.html).
+See [Deploy a MinIO Tenant using the MinIO Operator](https://aursu.github.io/minio/operations/deployments/k8s-deploy-minio-tenant-on-kubernetes.html).
 
 The following example deploys a MinIO Tenant with 4 servers and 16 volumes in total and a total capacity of 16 Terabytes
 into the `minio-tenant` namespace using the default Kubernetes storage class. Change these values as appropriate for
 your requirements.
 
 ```sh
-kubectl apply -k github.com/minio/operator/examples/kustomization/base
+kubectl apply -k github.com/aursu/operator/examples/kustomization/base
 ```
 
 ### TLS Certificate

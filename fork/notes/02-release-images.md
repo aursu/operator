@@ -32,7 +32,9 @@ unchanged.
   (`<binary> version <x.y.z>-aursu.<N> - <short commit>`) and pushes
   `ghcr.io/aursu/minio/operator:<tag>` and
   `ghcr.io/aursu/minio/operator-sidecar:<tag>`. The image pushed is the
-  image checked. There is no `:latest`: a cluster pins a release and its
+  image checked. (2026-12-05: since note 09 a separate `publish` job pushes
+  both images or none; since note 16 the tag is also checked against the
+  chart and manifest versions.) There is no `:latest`: a cluster pins a release and its
   digest. On a pull request that touches the images or the Go modules, it
   builds and checks only.
 - Platforms: `linux/amd64` only (upstream also built arm64, ppc64le,

@@ -84,6 +84,10 @@ Succeeded release "operator" (namespace: "minio")
 
 ## Installing operator from remote index
 
+> **Not for this fork.** `https://operator.min.io/` is upstream's chart index; its charts
+> run upstream's images. The fork's charts are not published to an index: install from
+> sources (above), from a checkout of a release tag ([fork/install.md](fork/install.md)).
+
 
 1. Add index repo:
 
