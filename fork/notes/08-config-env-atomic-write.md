@@ -68,6 +68,8 @@ which replaces the pods.
 - **The validator still only logs a failed write** and lets the pod
   start, as upstream does. MinIO then starts without `config.env`,
   without root credentials, and fails; a separate change if wanted.
+  (2026-12-05: done in note 15 — the validator exits with an error, so the
+  pod does not start.)
 
 ## Tests
 

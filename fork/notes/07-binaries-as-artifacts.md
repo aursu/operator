@@ -27,7 +27,8 @@ without the file and failed later in `docker build`.
 ## Change
 
 - Every Kind job needs `operator` **and** `sidecar` (seven had `operator`
-  only). This is the fix.
+  only). This is the fix. (2026-12-05: superseded by note 10 — one `images`
+  job builds both release images and every Kind job loads them.)
 - The binaries are passed as artifacts, which are meant for files
   between the jobs of one run (the cache is for reuse across runs):
   `actions/upload-artifact` v7.0.2 (`operator-binary`, `sidecar-binary`,

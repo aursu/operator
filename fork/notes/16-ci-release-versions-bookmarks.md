@@ -4,7 +4,7 @@
 
 ### Problem
 
-A release is bumped by hand in five places (note 11): `version` and
+A release is bumped by hand in six places (note 11): `version` and
 `appVersion` of both charts, `operator.image.tag` in
 `helm/operator/values.yaml` (and its comments), and the Operator image of
 the kustomize Deployment (`resources/base/deployment.yaml`). The release

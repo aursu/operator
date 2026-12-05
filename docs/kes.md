@@ -6,7 +6,7 @@ This document explains how to enable KES with MinIO Operator.
 
 ### Prerequisites
 
-- MinIO Operator up and running as explained in the [document here](https://github.com/minio/operator#operator-setup).
+- MinIO Operator up and running as explained in the [document here](https://github.com/aursu/operator/blob/master/fork/install.md).
 - KES requires a KMS backend
   in [configuration](https://raw.githubusercontent.com/minio/operator/master/examples/kes-secret.yaml). Currently KES
   supports [AWS Secrets Manager](https://github.com/minio/kes/wiki/AWS-SecretsManager)
@@ -21,7 +21,7 @@ at [examples/tenant-kes-encryption](../examples/tenant-kes-encryption).
 You can install the example like:
 
 ```shell
-kubectl apply -k github.com/minio/operator/examples/kustomization/tenant-kes-encryption
+kubectl apply -k github.com/aursu/operator/examples/kustomization/tenant-kes-encryption
 ```
 
 ## KES Configuration

@@ -78,9 +78,10 @@ Behaviour that follows, on purpose:
   MinIO answers (pods pending, servers starting): it does not serve yet.
   Upstream left the status empty until the servers answered, then red
   `Service Unavailable` until they had quorum.
-- A tenant that is not green does not get past `Waiting for MinIO to be
-  ready` in the main reconcile (`main-controller.go`, `currentState`
-  `WaitingMinIOIsHealthy`, users and buckets not provisioned meanwhile).
+- A tenant that is not green does not get past `currentState` `Waiting for
+  Tenant to be healthy` in the main reconcile (`main-controller.go`; event
+  `WaitingMinIOIsHealthy`, "Waiting for MinIO to be ready"; users and buckets
+  not provisioned meanwhile).
   That was so upstream too; it now also applies to a tenant the Operator
   cannot reach, which upstream kept green.
 - The health checks run in one worker, each up to 60 s. A tenant that
@@ -104,7 +105,10 @@ Service.
 - **Ask every server instead of one through the Service.** A better
   signal during a rolling restart (servers disagree for seconds), but a
   larger change, which belongs with the question of how the Operator
-  gates a rolling restart; not this fix.
+  gates a rolling restart; not this fix. (2026-12-05: the Operator keeps
+  upstream's rolling restart and does not gate it; why a change of image or
+  configuration restarts this way: [install.md](../install.md), "Servers
+  that restart".)
 
 ## Tests
 
@@ -128,4 +132,4 @@ Service.
   server).
 - Not tested on a cluster with the fixed Operator yet; the next bench
   run with a development build will show the status during a rolling
-  restart.
+  restart. (2026-12-05: that bench run is in note 13, "Tests".)

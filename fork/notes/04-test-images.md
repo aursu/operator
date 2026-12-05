@@ -26,7 +26,9 @@ uses is the cause.
 ## Change
 
 Tests only: the Operator's defaults (`DefaultMinIOImage`, the Helm
-chart's `tenant.image`) and the examples are not changed.
+chart's `tenant.image`) and the examples are not changed. (2026-12-05: the
+defaults moved to the fork's images in note 11; the base example's image in
+note 17.)
 
 - `testing/common.sh` names the images once: `TEST_MINIO_IMAGE`
   (`ghcr.io/aursu/minio:RELEASE.2026-12-01T11-12-05Z.aursu.7`) and

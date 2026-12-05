@@ -160,7 +160,7 @@ kubectl get nodes
   rolling update of the Operator needs one more schedulable node than replicas
   ([install.md](install.md), "Requirements").
 - **CRDs.** The fork's CRDs are upstream `v7.1.1`'s with one more optional field
-  (`terminationGracePeriodSeconds` in the probes): apply them over the old ones,
+  (`spec.pools[].terminationGracePeriodSeconds`): apply them over the old ones,
   never delete them first. Deleting a CRD deletes every Tenant. With Argo CD, the
   Application must not carry `resources-finalizer.argocd.argoproj.io`
   ([install.md](install.md), "Deleting"):
