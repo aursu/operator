@@ -107,10 +107,6 @@ func TestGetTenantConfiguration(t *testing.T) {
 					Name:  "MINIO_UPDATE",
 					Value: "on",
 				},
-				{
-					Name:  "MINIO_UPDATE_MINISIGN_PUBKEY",
-					Value: "RWTx5Zr1tiHQLwG9keckT0c45M3AGeHD6IvimQHpyRywVWGbP1aVSGav",
-				},
 			},
 		},
 		{
@@ -144,10 +140,6 @@ func TestGetTenantConfiguration(t *testing.T) {
 				{
 					Name:  "MINIO_UPDATE",
 					Value: "on",
-				},
-				{
-					Name:  "MINIO_UPDATE_MINISIGN_PUBKEY",
-					Value: "RWTx5Zr1tiHQLwG9keckT0c45M3AGeHD6IvimQHpyRywVWGbP1aVSGav",
 				},
 				{
 					Name:  "TEST",
@@ -281,7 +273,6 @@ export MINIO_ROOT_USER="minio"
 export MINIO_SERVER_URL="https://minio..svc.cluster.local:443"
 export MINIO_STORAGE_CLASS_STANDARD="EC:2"
 export MINIO_UPDATE="on"
-export MINIO_UPDATE_MINISIGN_PUBKEY="RWTx5Zr1tiHQLwG9keckT0c45M3AGeHD6IvimQHpyRywVWGbP1aVSGav"
 export TEST="value"
 `,
 		},
@@ -319,7 +310,6 @@ export MINIO_ROOT_USER="minio"
 export MINIO_SERVER_URL="https://minio..svc.cluster.local:443"
 export MINIO_STORAGE_CLASS_STANDARD="EC:2"
 export MINIO_UPDATE="on"
-export MINIO_UPDATE_MINISIGN_PUBKEY="RWTx5Zr1tiHQLwG9keckT0c45M3AGeHD6IvimQHpyRywVWGbP1aVSGav"
 export TEST="value"
 `,
 		},
@@ -369,7 +359,6 @@ export MINIO_ROOT_USER="minio"
 export MINIO_SERVER_URL="https://minio.ns-x.svc.cluster.local:443"
 export MINIO_STORAGE_CLASS_STANDARD="EC:2"
 export MINIO_UPDATE="on"
-export MINIO_UPDATE_MINISIGN_PUBKEY="RWTx5Zr1tiHQLwG9keckT0c45M3AGeHD6IvimQHpyRywVWGbP1aVSGav"
 export TEST="value"
 `,
 		},

@@ -540,3 +540,21 @@ func TestTenant_ValidateDomains(t1 *testing.T) {
 		})
 	}
 }
+
+// TestUpdateURL: the sha256sum URL is built under the given URL (the Operator's own
+// update endpoint); without one it is an error - there is no public default (fork
+// note 14).
+func TestUpdateURL(t *testing.T) {
+	tenant := &Tenant{}
+	got, err := tenant.UpdateURL("RELEASE.2026-12-03T07-45-06Z", "http://operator.minio-operator.svc.cluster.local:4221/webhook/v1/update")
+	if err != nil {
+		t.Fatalf("UpdateURL with a URL: %v", err)
+	}
+	want := "http://operator.minio-operator.svc.cluster.local:4221/webhook/v1/update/minio.RELEASE.2026-12-03T07-45-06Z.sha256sum"
+	if got != want {
+		t.Errorf("UpdateURL = %q, want %q", got, want)
+	}
+	if _, err := tenant.UpdateURL("RELEASE.2026-12-03T07-45-06Z", ""); err == nil {
+		t.Error("UpdateURL without a URL: no error")
+	}
+}

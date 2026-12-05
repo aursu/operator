@@ -566,10 +566,12 @@ func (t *Tenant) GetKESEnvVars() (env []corev1.EnvVar) {
 	return env
 }
 
-// UpdateURL returns the URL for the sha256sum location of the new binary
+// UpdateURL returns the URL for the sha256sum location of the new binary, served at
+// overrideURL (the Operator's own update endpoint). There is no public default: the
+// upstream download site no longer serves binaries (fork note 14).
 func (t *Tenant) UpdateURL(ltag string, overrideURL string) (string, error) {
 	if overrideURL == "" {
-		overrideURL = DefaultMinIOUpdateURL
+		return "", errors.New("no update URL: binaries are served by the Operator")
 	}
 	u, err := url.Parse(overrideURL)
 	if err != nil {

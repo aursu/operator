@@ -169,15 +169,13 @@ func parseConfEnvSecret(secret *corev1.Secret) map[string]corev1.EnvVar {
 func buildTenantEnvs(tenant *miniov2.Tenant, cfgEnvExisting map[string]corev1.EnvVar) []corev1.EnvVar {
 	// Enable `mc admin update` style updates to MinIO binaries
 	// within the container, only operator is supposed to perform
-	// these operations.
+	// these operations. The signing key is the server's own default:
+	// upstream's key here would override the fork server's key (fork
+	// note 14).
 	envVarsMap := map[string]corev1.EnvVar{
 		"MINIO_UPDATE": {
 			Name:  "MINIO_UPDATE",
 			Value: "on",
-		},
-		"MINIO_UPDATE_MINISIGN_PUBKEY": {
-			Name:  "MINIO_UPDATE_MINISIGN_PUBKEY",
-			Value: "RWTx5Zr1tiHQLwG9keckT0c45M3AGeHD6IvimQHpyRywVWGbP1aVSGav",
 		},
 		"MINIO_PROMETHEUS_JOB_ID": {
 			Name:  "MINIO_PROMETHEUS_JOB_ID",
