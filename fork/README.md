@@ -12,6 +12,8 @@ was archived upstream after commit `34dc398` (2025-10-09; last release
   [`notes/`](notes/) that says what was wrong, what changed and how it was
   tested.
 - Installing with Argo CD, and known issues: [`install.md`](install.md).
+- Upgrading a cluster from the upstream Operator, or from an earlier release of
+  this fork: [`upgrade.md`](upgrade.md).
 
 ## Notes
 

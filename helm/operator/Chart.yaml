@@ -1,8 +1,8 @@
 apiVersion: v2
 description: A Helm chart for MinIO Operator
 name: operator
-version: 7.1.1-aursu.4
-appVersion: v7.1.1-aursu.4
+version: 7.1.1-aursu.5
+appVersion: v7.1.1-aursu.5
 keywords:
   - storage
   - object-storage

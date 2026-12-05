@@ -1,0 +1,355 @@
+# Upgrading a cluster from the upstream Operator
+
+How to replace a running upstream MinIO Operator (`v6.0.x`, `v7.0.x`, `v7.1.x`)
+with this fork's `v7.1.1-aursu.5` on a cluster that already has tenants, and how to
+move the tenants to the fork's MinIO image in the same step. Upgrading from an
+earlier release of this fork is at the end. A new installation, the Argo CD
+Application, and how a tenant behaves when its servers restart are in
+[install.md](install.md).
+
+The procedure was run on a test cluster (kind, one node; a tenant of 4 servers × 2
+drives with OIDC through Keycloak and its client secret through
+`spec.env[].valueFrom`): upstream Operator `v6.0.3` and upstream MinIO
+`RELEASE.2025-04-22T22-12-26Z` → the fork's Operator and MinIO
+`RELEASE.2026-12-03T07-45-06Z.aursu.8`. Earlier, Operator upgrades from upstream
+`v6.0.3` and `v7.0.0` with the MinIO image unchanged. Numbers below are from that
+cluster; a larger tenant has a longer window (see "What changes for a tenant").
+
+## What changes for a tenant
+
+| Change | Why | Effect |
+|---|---|---|
+| Sidecar and init container image | the Operator puts its own sidecar into every tenant pod ([note 11](notes/11-default-images.md)) | every pod is replaced once |
+| `config.env`: `spec.env[].valueFrom` values | the upstream sidecar wrote them empty; the fork's writes the value, or stops the pod when it cannot ([note 01](notes/01-sidecar-env-valuefrom.md)) | e.g. the OIDC client secret gets its value: SSO logins work again |
+| `config.env`: `MINIO_UPDATE_MINISIGN_PUBKEY` | upstream added its own signing key to every tenant; the fork does not ([note 14](notes/14-no-upstream-minisign-key.md)) | the variable leaves `config.env` |
+| `spec.image`, when moved to the fork's MinIO | upstream images are no longer all served (see the audit) | another binary |
+
+At start-up a MinIO server compares its binary and all its `MINIO_*` variables
+(except the root credentials and a few others) with the other servers of the
+tenant and goes on only when `(N-1)/2` of the N servers, all pools together, have
+the same. The changes above change both. However the pods are replaced, **the
+tenant does not accept writes for a while**: the restarted servers wait for each
+other, the old ones lose their peers. With a rolling restart that lasts until
+about half of the servers have restarted, so it grows with N; restarting all pods
+at once makes it the start-up time of one server. Plan a maintenance window per
+tenant.
+
+## 1. Audit before the upgrade
+
+The commands need `kubectl` with access to all namespaces, and `jq`. None of them
+prints a secret value. The Operator's namespace is `minio-operator` here, the
+default of both the chart and the manifests; change it if yours differs.
+
+### 1.1 `spec.env`: values the fork's sidecar refuses
+
+The upstream sidecar wrote an empty value for every `valueFrom`. The fork's
+init container `validate-arguments` resolves `valueFrom.secretKeyRef` and **stops
+the pod** (`Init:Error`) when the Secret or the key does not exist (unless the
+reference is `optional: true`: then the variable is left out), for any other
+`valueFrom` (`configMapKeyRef`, `fieldRef`, `resourceFieldRef`), and for a value
+with a line break, which `config.env` cannot carry ([note
+01](notes/01-sidecar-env-valuefrom.md)).
+
+Sources other than `secretKeyRef`, and plain values with a line break:
+
+```sh
+kubectl get tenants -A -o json | jq -r '
+  .items[] | "\(.metadata.namespace)/\(.metadata.name)" as $t | (.spec.env // [])[] |
+  if .valueFrom == null then
+    select((.value // "") | test("[\r\n]")) | "\($t): \(.name): the value has a line break"
+  elif .valueFrom.secretKeyRef == null then
+    "\($t): \(.name): valueFrom.\(.valueFrom | keys[0]) is not supported"
+  else empty end'
+```
+
+Every `secretKeyRef`: the Secret and the key exist, the value has no line break:
+
+```sh
+kubectl get tenants -A -o json | jq -r '
+  .items[] | .metadata.namespace as $ns | (.spec.env // [])[] | select(.valueFrom.secretKeyRef) |
+  [$ns, .name, .valueFrom.secretKeyRef.name, .valueFrom.secretKeyRef.key,
+   (.valueFrom.secretKeyRef.optional // false)] | @tsv' |
+while IFS=$'\t' read -r ns var secret key optional; do
+  value=$(kubectl -n "$ns" get secret "$secret" -o json 2>/dev/null |
+    jq -r --arg k "$key" 'if .data | has($k) then .data[$k] else "-" end')
+  if [ -z "$value" ] || [ "$value" = - ]; then
+    [ "$optional" = true ] || echo "$ns: $var: no Secret $secret or no key $key"
+  elif [ "$(printf '%s' "$value" | base64 -d | tr -dc '\r\n' | wc -c)" -ne 0 ]; then
+    echo "$ns: $var: Secret $secret key $key: the value has a line break"
+  fi
+done
+```
+
+No output: nothing to fix. Fix what is listed before the upgrade (step 2.2).
+
+### 1.2 Upstream's signing key
+
+Upstream wrote `MINIO_UPDATE_MINISIGN_PUBKEY` with upstream MinIO's key into
+every tenant's `config.env`. The fork's Operator no longer does, but the variable
+stays if the tenant sets it itself: in `spec.env`, or in the configuration Secret,
+for instance when its `config.env` was once copied from a running pod. There it
+overrides the key built into the fork's MinIO, and an update of the server binary
+(`mc admin update`) fails its signature check.
+
+```sh
+kubectl get tenants -A -o json | jq -r '.items[] |
+  select(any(.spec.env[]?; .name == "MINIO_UPDATE_MINISIGN_PUBKEY")) |
+  "\(.metadata.namespace)/\(.metadata.name): spec.env"'
+kubectl get tenants -A -o jsonpath='{range .items[*]}{.metadata.namespace}{" "}{.spec.configuration.name}{"\n"}{end}' |
+while read -r ns secret; do
+  kubectl -n "$ns" get secret "$secret" -o jsonpath='{.data.config\.env}' | base64 -d |
+    grep -q MINIO_UPDATE_MINISIGN_PUBKEY && echo "$ns/$secret: config.env"
+done
+```
+
+The variable takes part in MinIO's start-up comparison. Remove it in the same
+change as the rest (step 2.2), not before or after: each separate change of the
+configuration is another window.
+
+### 1.3 Probes and the number of servers
+
+```sh
+kubectl get tenants -A -o json | jq -r '.items[] |
+  "\(.metadata.namespace)/\(.metadata.name) servers=\([.spec.pools[].servers] | add)" +
+  " readiness=\(.spec.readiness.httpGet.path // "-") liveness=\(.spec.liveness.httpGet.path // "-")" +
+  " startup=\(.spec.startup.httpGet.path // "-")"'
+```
+
+- **A probe on `/minio/health/cluster`** (readiness or startup): a server that
+  starts with the new binary and configuration is not healthy until `(N-1)/2`
+  others have the same, so the StatefulSet waits for its first pod forever. Remove
+  such a probe in step 2.2. A liveness probe there would kill the waiting servers.
+  Probes on `/minio/health/live` are fine: it answers while a server waits.
+- **`servers`** is N. The window of a rolling restart grows with N; for a tenant
+  of many servers restart all pods at once (step 2.4).
+
+### 1.4 Images
+
+```sh
+kubectl get tenants -A -o json | jq -r '.items[] | "\(.metadata.namespace)/\(.metadata.name)" +
+  " image=\(.spec.image) pullPolicy=\(.spec.imagePullPolicy // "-") kes=\(.spec.kes.image // "-")"'
+```
+
+Upstream MinIO and `mc` images on `quay.io/minio` and Docker Hub answer `401` or
+`denied` for some tags ([note 04](notes/04-test-images.md)). A tenant on such an
+image keeps running from the nodes' image cache, but a pod that has to pull it
+again (a new node, `imagePullPolicy: Always`, an evicted image) stays in
+`ImagePullBackOff`. The Operator upgrade replaces every pod, and with
+`imagePullPolicy: Always` each of them pulls. Move such tenants to the fork's MinIO,
+`ghcr.io/aursu/minio:<release>`, in the same change (step 2.2). KES:
+`quay.io/minio/kes:2025-03-12T09-35-18Z` is still served and is the fork's default
+([note 11](notes/11-default-images.md)); `docker.io/minio/kes` is not.
+
+### 1.5 The Operator's installation
+
+```sh
+helm list -A | grep -i operator
+kubectl -n minio-operator get deployment minio-operator \
+  -o jsonpath='{.metadata.labels}{"\n"}{.spec.selector.matchLabels}{"\n"}{.spec.replicas}{"\n"}'
+kubectl get nodes
+```
+
+- **How it was installed.** Upgrade it the same way: Helm (or Argo CD with the
+  Helm chart) when `helm list` shows it and the labels have
+  `app.kubernetes.io/managed-by: Helm`; Kustomize when the selector is
+  `name: minio-operator`. Changing the method on the way is not covered here.
+- **The Helm release name** is in the Deployment's selector
+  (`app.kubernetes.io/instance`), which cannot be changed: upgrade the same
+  release; with Argo CD set `helm.releaseName` to it ([install.md](install.md)).
+- **Nodes.** The chart's Operator pods have a required anti-affinity by node; a
+  rolling update of the Operator needs one more schedulable node than replicas
+  ([install.md](install.md), "Requirements").
+- **CRDs.** The fork's CRDs are upstream `v7.1.1`'s with one more optional field
+  (`terminationGracePeriodSeconds` in the probes): apply them over the old ones,
+  never delete them first. Deleting a CRD deletes every Tenant. With Argo CD, the
+  Application must not carry `resources-finalizer.argocd.argoproj.io`
+  ([install.md](install.md), "Deleting"):
+  `kubectl -n argocd get application <name> -o jsonpath='{.metadata.finalizers}'`.
+- **The OpenID provider** must be reachable during the upgrade: a server that
+  starts without it serves only the root user until it is back ([install.md](install.md),
+  "The OpenID provider (Keycloak) and restarts").
+
+## 2. The upgrade
+
+One change per tenant, so the pods are replaced once: the Operator is stopped,
+the tenants are prepared, the fork's Operator applies everything together, and
+all pods of the tenant are restarted at once. Upgrading the Operator first and
+changing the image afterwards replaces every pod twice, with a window each time;
+letting the StatefulSet replace the pods one at a time makes the window as long as
+the restart of about half of them.
+
+| Order (test cluster, 4 servers) | Pods replaced | Writes failing |
+|---|---|---|
+| Operator upgraded, then `spec.image` changed | twice | ~45 s, then ~35 s |
+| Operator stopped, tenant changed, Operator upgraded, pods replaced one at a time | once | ~50 s |
+| The same, all pods deleted at once (2.1–2.4) | once | ~10 s (the Service without endpoints for 9 s) |
+
+### 2.1 Stop the upstream Operator
+
+```sh
+kubectl -n minio-operator scale deployment/minio-operator --replicas=0
+kubectl -n minio-operator get pods      # none left
+```
+
+With Argo CD, turn off automated sync of the Operator's Application first, or it
+scales the Deployment back. The tenants keep running; nothing restarts while the
+Operator is stopped.
+
+### 2.2 Prepare the tenants
+
+For each tenant, in Git with Argo CD:
+
+- fix what 1.1 found;
+- remove `MINIO_UPDATE_MINISIGN_PUBKEY` from `spec.env` and from the configuration
+  Secret (1.2);
+- remove a readiness or startup probe on `/minio/health/cluster` (1.3);
+- set `spec.image` to the fork's MinIO, e.g.
+  `ghcr.io/aursu/minio:RELEASE.2026-12-03T07-45-06Z.aursu.8`, and `spec.kes.image`
+  to `quay.io/minio/kes:2025-03-12T09-35-18Z` if the tenant has KES.
+
+The running servers do not see any of it: they keep the environment and the
+binary they started with.
+
+### 2.3 Install the fork's Operator
+
+**Helm**, the same release name (1.5). The chart is in git, not in a chart
+repository:
+
+```sh
+git clone --depth 1 --branch v7.1.1-aursu.5 https://github.com/aursu/operator
+helm upgrade <release> operator/helm/operator -n minio-operator -f <your values>
+```
+
+Pass your own values, not `--reuse-values`, and check they set neither
+`operator.image` nor `operator.sidecarImage` to an upstream image. `helm upgrade`
+restores the replica count and updates the CRDs (the chart renders them).
+
+**Argo CD** with the Helm chart: point the Application at this repository
+([install.md](install.md), "The Application"): `repoURL:
+https://github.com/aursu/operator`, `path: helm/operator`, `targetRevision:
+v7.1.1-aursu.5`, `helm.releaseName` the existing release, then turn automated sync
+back on (or sync).
+
+**Kustomize:**
+
+```sh
+kubectl apply --server-side -k 'github.com/aursu/operator/resources?ref=v7.1.1-aursu.5'
+```
+
+The fork's `resources/` keeps upstream's names (namespace `minio-operator`,
+Deployment `minio-operator`, selector `name: minio-operator`), and the Deployment
+there has 2 replicas again. Not run on the test cluster; the fork's CI upgrade test
+installs upstream this way and then changes only the images.
+
+What follows on the test cluster:
+
+1. The Operator starts and logs its sidecar (see 3).
+2. For each tenant it first tries MinIO's in-place update; the fork's images carry
+   no signature, so it fails: `error syncing '<ns>/<tenant>': Tar file contains
+   only 2 out of 3 files`. Expected; `currentState` shows `Updating MinIO Version`
+   meanwhile (10–40 s).
+3. It updates the StatefulSet with the new image and sidecar together, and the
+   StatefulSet replaces the pods one at a time. The status goes yellow, red
+   (`Waiting for Tenant to be healthy`), and back to `Initialized / green` when all
+   servers answer.
+
+### 2.4 Restart all pods at once
+
+Once the Operator has updated the tenant's StatefulSets (`updateRevision` differs
+from `currentRevision`; the StatefulSet may already have replaced its first pod),
+delete all pods of the tenant at once:
+
+```sh
+kubectl -n <ns> get sts -l v1.min.io/tenant=<tenant> \
+  -o jsonpath='{range .items[*]}{.metadata.name} {.status.currentRevision} {.status.updateRevision}{"\n"}{end}'
+kubectl -n <ns> delete pod -l v1.min.io/tenant=<tenant> --wait=false
+```
+
+All servers then start together with the same binary and configuration and find
+each other at once. On the test cluster the tenant answered again 10 s after the
+delete, each pod replaced once (the first one twice, the StatefulSet had just
+replaced it). Without this step the StatefulSet goes on one pod at a time and the
+window lasts until about half of the servers have restarted (~50 s with 4
+servers, longer with more). For a tenant of several pools, wait until every
+pool's StatefulSet shows the new revision.
+
+## 3. Checks after the upgrade
+
+The Operator runs the fork and its own sidecar:
+
+```sh
+kubectl -n minio-operator logs deployment/minio-operator | grep 'Sidecar image'
+kubectl -n minio-operator logs deployment/minio-operator | grep -c 'event bookmark expired'
+```
+
+The first line names `ghcr.io/aursu/minio/operator-sidecar:v7.1.1-aursu.5`; the
+count is 0 ([note 13](notes/13-pod-informer-watchlist.md): a non-zero count means
+the Operator gets no pod events).
+
+Every pod of a tenant runs the new images:
+
+```sh
+kubectl -n <ns> get pods -l v1.min.io/tenant=<tenant> -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.spec.initContainers[*].image}{" "}{.spec.containers[*].image}{"\n"}{end}'
+```
+
+`config.env` in a pod: no upstream key, and the `valueFrom` variables have values.
+The MinIO image has no `grep`; read the file and look at it outside the pod, without
+printing it:
+
+```sh
+kubectl -n <ns> exec <pod> -c minio -- cat /tmp/minio/config.env | grep -c MINIO_UPDATE_MINISIGN_PUBKEY
+kubectl -n <ns> exec <pod> -c minio -- cat /tmp/minio/config.env |
+  sed -n 's/^export MINIO_IDENTITY_OPENID_CLIENT_SECRET="\(.*\)"$/\1/p' | tr -d '\n' | wc -c
+```
+
+0 lines with the key; the client secret (and any other `valueFrom` variable) has a
+non-zero length.
+
+The tenants:
+
+```sh
+kubectl get tenants -A -o custom-columns='TENANT:.metadata.name,NS:.metadata.namespace,STATE:.status.currentState,HEALTH:.status.healthStatus'
+```
+
+`Initialized` and `green`. Then the applications: an S3 write and read, an SSO login
+in the console.
+
+A readiness probe on `/minio/health/cluster` removed in 2.2: put it back only with
+its cost in mind ([install.md](install.md), "No readiness probe"): every later image
+or configuration change stops at the first pod with it.
+
+## 4. When it goes wrong
+
+| Symptom | Cause | What to do |
+|---|---|---|
+| Pod `Init:Error` / `Init:CrashLoopBackOff`; `kubectl -n <ns> logs <pod> -c validate-arguments` says `tenant env <NAME>: ...` | a `spec.env` reference 1.1 should have found | fix the Secret, the key or the entry; the kubelet retries the init container, nothing else to do |
+| The StatefulSet stops at its first pod (`updatedReplicas` 1, the pod not Ready); its log: `Waiting for at least <n> remote servers with valid configuration` | a readiness or startup probe on `/minio/health/cluster` (1.3) | remove the probe from the Tenant, then delete the tenant's remaining old pods at once ([install.md](install.md), "Servers that restart", 3) |
+| `ImagePullBackOff` on `quay.io/minio/...` or `minio/...` | an upstream image no longer served (1.4) | set `spec.image` (`spec.kes.image`) to a served image |
+| S3 works for root only; IAM users, service accounts and the console are refused; log `Waiting for OpenID to be initialized` | the server started while the OpenID provider was unreachable | bring the provider back (the servers recover within seconds), or [install.md](install.md), "The OpenID provider (Keycloak) and restarts" |
+| SSO login fails after the upgrade | the client secret is empty in `config.env` (3) | the Operator's log line `Sidecar image` must name the fork's sidecar; check the `valueFrom` reference (1.1) |
+
+**Going back** to the upstream Operator (`helm rollback`, or the previous
+Application revision) was not run on the test cluster. Expect: every pod replaced
+again with the upstream sidecar, which writes `valueFrom` values empty again (SSO
+logins fail, as before the upgrade) and puts upstream's key back; and a window as
+in "What changes for a tenant". The tenants keep the fork's MinIO image unless
+`spec.image` is set back too.
+
+## Upgrading from an earlier release of this fork
+
+From `v7.1.1-aursu.1` … `.4` to `.5`:
+
+- the sidecar changes, so every tenant pod is replaced once;
+- `MINIO_UPDATE_MINISIGN_PUBKEY` leaves `config.env` ([note
+  14](notes/14-no-upstream-minisign-key.md)): a change of the configuration, so
+  the servers wait for `(N-1)/2` others as above, and the tenant does not accept
+  writes for a while. Plan a window, as from upstream;
+- a probe on `/minio/health/cluster` stops this upgrade at the first pod (1.3);
+- if the configuration Secret carries the key itself (1.2), remove it in the same
+  change;
+- restarting all pods at once once the StatefulSet is updated (2.4) shortens the
+  window here as well.
+
+Changing `spec.image` as well: the same order as 2.1–2.4 (stop the Operator,
+change the tenants, upgrade, restart all pods at once), so the pods are replaced
+once.
