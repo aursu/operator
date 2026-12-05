@@ -197,10 +197,10 @@ provider is down:
 1. set `MINIO_IDENTITY_OPENID_ENABLE=off` in the Tenant's `spec.env` (change the
    entry if it is there, add it if not; through Git with Argo CD) and restart all
    pods at once as in 3. The servers start without OpenID: root, the built-in IAM
-   users and their service accounts work, and the console with them (measured).
-   Not checked: credentials that come from OpenID identities — STS credentials and
-   service accounts created by SSO users — expect them to be refused while OpenID
-   is off; SSO itself is off;
+   users and the console work (measured). Not checked: service accounts of
+   built-in users (expected to work), and credentials that come from OpenID
+   identities — STS credentials and service accounts created by SSO users —
+   expect those to be refused while OpenID is off; SSO itself is off;
 2. when the provider is back, restore the previous value (or remove the entry) and
    again restart all pods at once.
 
