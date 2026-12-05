@@ -74,6 +74,39 @@ jobs:
           echo "commit_time=$(git log -1 --format=%cI)" >>"$GITHUB_OUTPUT"
           echo "release: ${release:-<development build>}"
 
+      # A release tag must name the release the charts and manifests carry
+      # (fork/notes/16-ci-release-versions-bookmarks.md): the chart versions, the
+      # Operator image of values.yaml and of the kustomize Deployment, and every
+      # other fork version written in helm/ and resources/. Development builds
+      # are not checked - a pull request comes before the release bump.
+      - name: Versions in the charts and manifests
+        if: steps.release.outputs.release != ''
+        shell: bash
+        env:
+          RELEASE: ${{ steps.release.outputs.release }}
+        run: |
+          set -euo pipefail
+          version=${RELEASE#v}
+          failed=0
+          expect() { # <file> <line, exact>
+            grep -qxF -- "$2" "$1" || { echo "::error file=$1::no line '$2'"; failed=1; }
+          }
+          for chart in helm/operator/Chart.yaml helm/tenant/Chart.yaml; do
+            expect "$chart" "version: $version"
+            expect "$chart" "appVersion: $RELEASE"
+          done
+          expect helm/operator/values.yaml "    tag: $RELEASE"
+          expect resources/base/deployment.yaml "          image: ghcr.io/aursu/minio/operator:$RELEASE"
+          # any other fork release named in the charts and manifests
+          others=$(grep -rnoE 'v?[0-9]+\.[0-9]+\.[0-9]+-aursu\.[0-9]+' helm resources |
+            grep -vE ":v?${version//./\\.}\$" || true)
+          if [[ -n $others ]]; then
+            echo "::error::other releases than $RELEASE in helm/ or resources/:"
+            echo "$others"
+            failed=1
+          fi
+          exit "$failed"
+
       - name: Set up Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
