@@ -78,8 +78,9 @@ note 01 fixed, and nothing reports it.
   chart. Proposed separately.
 - `DefaultMinIOImage` is raised by hand when the server fork releases: it
   is another repository, so there is no build stamp to follow.
-- `DefaultMinIOUpdateURL` still points at `dl.min.io`, which no longer
-  answers. It is not an image; separate change.
+- `DefaultMinIOUpdateURL` pointed at `dl.min.io`, which no longer
+  answers. It turned out to be dead code (the one caller always passes the
+  Operator's own update endpoint) and was removed in note 14.
 - `release.sh`, `.goreleaser.yml`, `sidecar/.goreleaser.yml` and the
   `Makefile` `TAG` still name upstream's registries. No fork workflow
   uses them. `release.sh` would now `sed` a constant that is gone.

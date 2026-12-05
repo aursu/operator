@@ -16,7 +16,6 @@ package v2
 
 import (
 	"crypto/elliptic"
-	"runtime"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -110,10 +109,6 @@ const MinIOVolumeSubPath = ""
 // (quay.io/minio/minio answers 401, docker.io/minio/minio is denied). Raised by hand
 // when the server fork releases; TENANT_MINIO_IMAGE overrides it.
 const DefaultMinIOImage = "ghcr.io/aursu/minio:RELEASE.2026-12-03T07-45-06Z.aursu.8"
-
-// DefaultMinIOUpdateURL specifies the default MinIO URL where binaries are
-// pulled from during MinIO upgrades
-const DefaultMinIOUpdateURL = "https://dl.min.io/server/minio/release/" + runtime.GOOS + "-" + runtime.GOARCH + "/archive/"
 
 // MinIOHLSvcNameSuffix specifies the suffix added to Tenant name to create a headless service
 const MinIOHLSvcNameSuffix = "-hl"

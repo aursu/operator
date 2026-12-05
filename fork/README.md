@@ -30,3 +30,4 @@ was archived upstream after commit `34dc398` (2025-10-09; last release
 | 11 | [Default images: the fork's own, or ones that are still served](notes/11-default-images.md) |
 | 12 | [Tenant health status: never green over a failed check](notes/12-tenant-health-status.md) |
 | 13 | [The pod informer receives pod events again](notes/13-pod-informer-watchlist.md) |
+| 14 | [No upstream signing key in the tenant's configuration](notes/14-no-upstream-minisign-key.md) |
