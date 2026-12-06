@@ -204,7 +204,7 @@ For each tenant, in Git with Argo CD:
   Secret (1.2);
 - remove a readiness or startup probe on `/minio/health/cluster` (1.3);
 - set `spec.image` to the fork's MinIO, e.g.
-  `ghcr.io/aursu/minio:RELEASE.2026-12-03T07-45-06Z.aursu.8`, and `spec.kes.image`
+  `ghcr.io/aursu/minio:RELEASE.2026-12-06T05-43-55Z.aursu.9`, and `spec.kes.image`
   to `quay.io/minio/kes:2025-03-12T09-35-18Z` if the tenant has KES.
 
 The running servers do not see any of it: they keep the environment and the
