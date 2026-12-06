@@ -209,6 +209,17 @@ provider is down:
 2. when the provider is back, restore the previous value (or remove the entry) and
    again restart all pods at once.
 
+## Pod disruption budgets
+
+The Operator keeps one PodDisruptionBudget per pool, `<tenant>-<pool>`, sized
+from the erasure layout the tenant reports: by default one server per pool may
+be evicted at a time (`kubectl drain`, node upgrades), never more than the
+erasure sets can lose. Budgets left by the upstream Operator v6 are taken over.
+Tenant annotations: `v1.min.io/pdb-max-unavailable: "<n>"` allows more servers
+at once (still capped by the layout), `v1.min.io/pdb: disabled` turns the
+budgets off. A pool that cannot lose a single server gets none, with a warning
+in the Operator log ([note 19](notes/19-pool-disruption-budgets.md)).
+
 ## Deleting
 
 The chart renders the CRDs. If the Application carries the

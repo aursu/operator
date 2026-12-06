@@ -63,3 +63,4 @@ A release `v7.1.1-aursu.<N>` is a pull request, then a tag; the tag starts
 | 16 | [CI: release versions checked against the tag, informers checked in kind tests](notes/16-ci-release-versions-bookmarks.md) |
 | 17 | [Upstream documentation points to the fork](notes/17-docs-point-to-the-fork.md) |
 | 18 | [The ubi-micro base image digest is served for a week](notes/18-ubi-micro-weekly-digest.md) |
+| 19 | [Pod disruption budgets for the tenant's pools](notes/19-pool-disruption-budgets.md) |

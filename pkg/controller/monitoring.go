@@ -323,6 +323,14 @@ func (c *Controller) updateHealthStatusForTenant(tenant *miniov2.Tenant) (*minio
 		return tenant, nil
 	}
 
+	// the pools' disruption budgets follow the erasure layout just reported
+	// (fork note 19); a failure here does not stop the health check
+	pdbCtx, pdbCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	if err := c.syncPoolDisruptionBudgets(pdbCtx, tenant, storageInfo); err != nil {
+		klog.Infof("'%s/%s' Can't sync the pool disruption budgets: %v", tenant.Namespace, tenant.Name, err)
+	}
+	pdbCancel()
+
 	// Raw capacity: Total amount of physical disk space reserved for MinIO
 	// Raw usage: Total amount of physical disk space actually in use by MinIO
 	// Capacity: Net capacity that can actually be stored inside MinIO
