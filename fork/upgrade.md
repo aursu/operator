@@ -1,7 +1,7 @@
 # Upgrading a cluster from the upstream Operator
 
 How to replace a running upstream MinIO Operator (`v6.0.x`, `v7.0.x`, `v7.1.x`)
-with this fork's `v7.1.1-aursu.5` on a cluster that already has tenants, and how to
+with this fork's `v7.1.1-aursu.6` on a cluster that already has tenants, and how to
 move the tenants to the fork's MinIO image in the same step. Upgrading from an
 earlier release of this fork is at the end. A new installation, the Argo CD
 Application, and how a tenant behaves when its servers restart are in
@@ -11,9 +11,12 @@ The procedure was run on a test cluster (kind, one node; a tenant of 4 servers �
 drives with OIDC through Keycloak and its client secret through
 `spec.env[].valueFrom`): upstream Operator `v6.0.3` and upstream MinIO
 `RELEASE.2025-04-22T22-12-26Z` → the fork's Operator and MinIO
-`RELEASE.2026-12-03T07-45-06Z.aursu.8`. Earlier, Operator upgrades from upstream
-`v6.0.3` and `v7.0.0` with the MinIO image unchanged. Numbers below are from that
-cluster; a larger tenant has a longer window (see "What changes for a tenant").
+`RELEASE.2026-12-03T07-45-06Z.aursu.8`, with the fork's `v7.1.1-aursu.5`. Earlier,
+Operator upgrades from upstream `v6.0.3` and `v7.0.0` with the MinIO image unchanged.
+Numbers below are from that cluster; a larger tenant has a longer window (see "What
+changes for a tenant"). `v7.1.1-aursu.6` differs from `.5` in its default MinIO image
+(`RELEASE.2026-12-06T05-43-55Z.aursu.9`, used when a tenant sets no `spec.image`) and
+the base image of the Operator's own images, not in what the Operator does.
 
 ## What changes for a tenant
 
@@ -216,7 +219,7 @@ binary they started with.
 repository:
 
 ```sh
-git clone --depth 1 --branch v7.1.1-aursu.5 https://github.com/aursu/operator
+git clone --depth 1 --branch v7.1.1-aursu.6 https://github.com/aursu/operator
 helm upgrade <release> operator/helm/operator -n minio-operator -f <your values>
 ```
 
@@ -227,13 +230,13 @@ restores the replica count and updates the CRDs (the chart renders them).
 **Argo CD** with the Helm chart: point the Application at this repository
 ([install.md](install.md), "The Application"): `repoURL:
 https://github.com/aursu/operator`, `path: helm/operator`, `targetRevision:
-v7.1.1-aursu.5`, `helm.releaseName` the existing release, then turn automated sync
+v7.1.1-aursu.6`, `helm.releaseName` the existing release, then turn automated sync
 back on (or sync).
 
 **Kustomize:**
 
 ```sh
-kubectl apply --server-side -k 'github.com/aursu/operator/resources?ref=v7.1.1-aursu.5'
+kubectl apply --server-side -k 'github.com/aursu/operator/resources?ref=v7.1.1-aursu.6'
 ```
 
 The fork's `resources/` keeps upstream's names (namespace `minio-operator`,
@@ -282,7 +285,7 @@ kubectl -n minio-operator logs deployment/minio-operator | grep 'Sidecar image'
 kubectl -n minio-operator logs deployment/minio-operator | grep -c 'event bookmark expired'
 ```
 
-The first line names `ghcr.io/aursu/minio/operator-sidecar:v7.1.1-aursu.5`; the
+The first line names `ghcr.io/aursu/minio/operator-sidecar:v7.1.1-aursu.6`; the
 count is 0 ([note 13](notes/13-pod-informer-watchlist.md): a non-zero count means
 the Operator gets no pod events).
 
@@ -337,7 +340,7 @@ in "What changes for a tenant". The tenants keep the fork's MinIO image unless
 
 ## Upgrading from an earlier release of this fork
 
-From `v7.1.1-aursu.1` … `.4` to `.5`:
+From `v7.1.1-aursu.1` … `.4` to `.5` or `.6`:
 
 - the sidecar changes, so every tenant pod is replaced once;
 - `MINIO_UPDATE_MINISIGN_PUBKEY` leaves `config.env` ([note
@@ -353,3 +356,11 @@ From `v7.1.1-aursu.1` … `.4` to `.5`:
 Changing `spec.image` as well: the same order as 2.1–2.4 (stop the Operator,
 change the tenants, upgrade, restart all pods at once), so the pods are replaced
 once.
+
+From `.5` to `.6`: the sidecar image moves to the `.6` tag ([note
+11](notes/11-default-images.md)), so every tenant pod is replaced once, with the
+same binary and configuration: the servers start without waiting for each other,
+but the rolling restart still leaves the tenant without write quorum for a while
+(about 20–30 s for 4 servers on the test cluster). A tenant without `spec.image`
+also moves to `.6`'s default MinIO image, aursu.9: set `spec.image` first if it
+should not.
