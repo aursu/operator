@@ -48,7 +48,10 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 
 COPY --from=ca /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem /out/tls-ca-bundle.pem
 
-FROM quay.io/rockylinux/rockylinux:9-ubi-micro@sha256:223e4ec87e98351ed4af2bc63c1f09a19332af2f6419b89f5a5e03aa4ead4208 AS base
+# Rocky Linux rebuilds 9-ubi-micro every week (Sundays, about 08:30 UTC)
+# and the registry stops serving the previous digest: a release build after
+# that fails with "not found" until this digest is bumped (note 18).
+FROM quay.io/rockylinux/rockylinux:9-ubi-micro@sha256:56beb2865c39f46979f2f200b44001d285ca082c6ef677cd9be87d59217df681 AS base
 
 ARG RELEASE=""
 

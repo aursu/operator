@@ -36,3 +36,4 @@ was archived upstream after commit `34dc398` (2025-10-09; last release
 | 15 | [Health check writes: the healing count, unchanged writes, the validator](notes/15-health-check-writes.md) |
 | 16 | [CI: release versions checked against the tag, informers checked in kind tests](notes/16-ci-release-versions-bookmarks.md) |
 | 17 | [Upstream documentation points to the fork](notes/17-docs-point-to-the-fork.md) |
+| 18 | [The ubi-micro base image digest is served for a week](notes/18-ubi-micro-weekly-digest.md) |
