@@ -34,8 +34,13 @@ the same. The changes above change both. However the pods are replaced, **the
 tenant does not accept writes for a while**: the restarted servers wait for each
 other, the old ones lose their peers. With a rolling restart that lasts until
 about half of the servers have restarted, so it grows with N; restarting all pods
-at once makes it the start-up time of one server. Plan a maintenance window per
-tenant.
+at once makes it the start-up time of one server - **with `spec.podManagementPolicy:
+Parallel`** (the default for a tenant the Operator creates). With `OrderedReady` the
+StatefulSet brings the deleted pods back one at a time, each after the previous one
+is Ready, and the window is the start-up of as many servers, one after another, as
+the erasure sets need: on a 7-worker test cluster a 7 x 2 tenant was 46.7 s with
+`OrderedReady` and 22.6 s with `Parallel` ([note 20](notes/20-pool-statefulset-recreate.md)).
+Plan a maintenance window per tenant.
 
 ## 1. Audit before the upgrade
 
@@ -115,7 +120,8 @@ configuration is another window.
 kubectl get tenants -A -o json | jq -r '.items[] |
   "\(.metadata.namespace)/\(.metadata.name) servers=\([.spec.pools[].servers] | add)" +
   " readiness=\(.spec.readiness.httpGet.path // "-") liveness=\(.spec.liveness.httpGet.path // "-")" +
-  " startup=\(.spec.startup.httpGet.path // "-")"'
+  " startup=\(.spec.startup.httpGet.path // "-")" +
+  " podManagementPolicy=\(.spec.podManagementPolicy // "-")"'
 ```
 
 - **A probe on `/minio/health/cluster`** (readiness or startup): a server that
@@ -125,6 +131,16 @@ kubectl get tenants -A -o json | jq -r '.items[] |
   Probes on `/minio/health/live` are fine: it answers while a server waits.
 - **`servers`** is N. The window of a rolling restart grows with N; for a tenant
   of many servers restart all pods at once (step 2.4).
+- **`podManagementPolicy=OrderedReady`**: restarting all pods at once still brings
+  them back one at a time (see "What changes for a tenant"). To have them start
+  together, set `Parallel` in step 2.2. The field cannot change in a StatefulSet:
+  an Operator with [note 20](notes/20-pool-statefulset-recreate.md) re-creates the
+  StatefulSet itself, keeping the pods. `v7.1.1-aursu.6` ignores the change; there,
+  delete the StatefulSet with `kubectl delete sts <name> --cascade=orphan` and the
+  Operator creates it again - but on a tenant of several pools, for every pool
+  after the first, `.6` treats that as an expansion and restarts all MinIO servers
+  (2.6 s on the test cluster, and the Operator holds the tenant in `Restarting
+  MinIO` for up to 5 minutes).
 
 ### 1.4 Images
 
@@ -206,6 +222,8 @@ For each tenant, in Git with Argo CD:
 - remove `MINIO_UPDATE_MINISIGN_PUBKEY` from `spec.env` and from the configuration
   Secret (1.2);
 - remove a readiness or startup probe on `/minio/health/cluster` (1.3);
+- `spec.podManagementPolicy: Parallel` if it is `OrderedReady` and the Operator you
+  install has [note 20](notes/20-pool-statefulset-recreate.md) (1.3);
 - set `spec.image` to the fork's MinIO, e.g.
   `ghcr.io/aursu/minio:RELEASE.2026-12-06T05-43-55Z.aursu.9`, and `spec.kes.image`
   to `quay.io/minio/kes:2025-03-12T09-35-18Z` if the tenant has KES.

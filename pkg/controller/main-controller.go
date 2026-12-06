@@ -1022,14 +1022,23 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 			if err != nil {
 				return WrapResult(Result{}, err)
 			}
-			c.recorder.Event(tenant, corev1.EventTypeNormal, "PoolCreated", fmt.Sprintf("Tenant pool %s created", pool.Name))
-			// Report the pool is properly created
-			tenant.Status.Pools[i].State = miniov2.PoolCreated
-			// mark we are adding a new pool to the next block can act accordingly
-			addingNewPool = true
-			// push updates to status
-			if tenant, err = c.updatePoolStatus(ctx, tenant); err != nil {
-				return WrapResult(Result{}, err)
+			if poolRecreated(tenant.Status.Pools[i]) {
+				// The pool was initialized before: its StatefulSet was re-created (see
+				// recreatePoolStatefulSet, or deleted by hand with --cascade=orphan). The servers
+				// of the other pools already have this pool in their arguments, so this is not an
+				// expansion: keep the pool initialized and do not restart MinIO.
+				c.recorder.Event(tenant, corev1.EventTypeNormal, "PoolRecreated",
+					fmt.Sprintf("StatefulSet of initialized pool %s re-created; no restart", pool.Name))
+			} else {
+				c.recorder.Event(tenant, corev1.EventTypeNormal, "PoolCreated", fmt.Sprintf("Tenant pool %s created", pool.Name))
+				// Report the pool is properly created
+				tenant.Status.Pools[i].State = miniov2.PoolCreated
+				// mark we are adding a new pool to the next block can act accordingly
+				addingNewPool = true
+				// push updates to status
+				if tenant, err = c.updatePoolStatus(ctx, tenant); err != nil {
+					return WrapResult(Result{}, err)
+				}
 			}
 		}
 
@@ -1252,6 +1261,15 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 			HostsTemplate:   c.hostsTemplate,
 			OperatorVersion: c.operatorVersion,
 		})
+		// A change of a field the StatefulSet cannot take in place (podManagementPolicy): re-create
+		// the StatefulSet, the pods stay. The next sync creates it again from the Tenant.
+		recreating, err := recreatePoolStatefulSet(ctx, c.kubeClientSet, c.recorder, tenant, existingStatefulSet, expectedStatefulSet)
+		if err != nil {
+			return WrapResult(Result{}, err)
+		}
+		if recreating {
+			return WrapResult(Result{RequeueAfter: 2 * time.Second}, nil)
+		}
 		// Verify if this pool matches the spec on the tenant (resources, affinity, sidecars, etc)
 		poolMatchesSS, err := poolSSMatchesSpec(expectedStatefulSet, existingStatefulSet)
 		if err != nil {
