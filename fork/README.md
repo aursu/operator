@@ -15,6 +15,32 @@ was archived upstream after commit `34dc398` (2025-10-09; last release
 - Upgrading a cluster from the upstream Operator, or from an earlier release of
   this fork: [`upgrade.md`](upgrade.md).
 
+## Releasing
+
+A release `v7.1.1-aursu.<N>` is a pull request, then a tag; the tag starts
+"Release images" (`.github/workflows/release-image.yml`).
+
+1. **Release pull request** (`release/v7.1.1-aursu.<N>`): the new version in
+   `helm/operator/Chart.yaml` and `helm/tenant/Chart.yaml` (`version`,
+   `appVersion`), `helm/operator/values.yaml` (`tag`) and
+   `resources/base/deployment.yaml` (`image`), and the release named in
+   [`install.md`](install.md). With a new server release, also the default
+   MinIO image: `pkg/apis/minio.min.io/v2/constants.go`,
+   `helm/tenant/values.yaml` and the tenant example (note 11).
+2. **Base images, re-pinned in the same pull request:** the `9-ubi-micro`
+   pin in `Dockerfile.release` set to the digest the tag names now
+   (`docker buildx imagetools inspect quay.io/rockylinux/rockylinux:9-ubi-micro`).
+   Rocky rebuilds that tag on Sundays at about 08:30 UTC and quay drops the
+   old digest (note 18), so tag on the day of the re-pin: a tag pushed after
+   a Sunday rebuild with the old pin fails to build. Every other pinned
+   digest must resolve in its registry, not only from a local cache.
+3. **Tag** the merge commit, annotated (`git tag -a v7.1.1-aursu.<N>`). The
+   step "Versions in the charts and manifests" fails the run when a file of
+   step 1 names another release (note 16).
+4. **After the tag:** "Release images" is green; both images are published
+   or neither (note 09). The digest of each image in the registry is the one
+   the run printed at push.
+
 ## Notes
 
 | # | Note |
