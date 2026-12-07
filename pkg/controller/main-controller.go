@@ -979,7 +979,7 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 
 	// Check if we need to create any of the pools. It's important not to update the statefulsets
 	// in this loop because we need all the pools "as they are" for the hot-update below
-	for i, pool := range tenant.Spec.Pools {
+	for _, pool := range tenant.Spec.Pools {
 		// Get the StatefulSet with the name specified in Tenant.status.pools[i].SSName
 
 		// if this index is in the status of pools use it, else capture the desired name in the status and store it
@@ -1013,7 +1013,7 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 				Tenant:          tenant,
 				SkipEnvVars:     skipEnvVars,
 				Pool:            &pool,
-				PoolStatus:      &tenant.Status.Pools[i],
+				PoolStatus:      poolStatusOf(tenant, ssName),
 				ServiceName:     tenant.MinIOHLServiceName(),
 				HostsTemplate:   c.hostsTemplate,
 				OperatorVersion: c.operatorVersion,
@@ -1022,14 +1022,26 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 			if err != nil {
 				return WrapResult(Result{}, err)
 			}
-			c.recorder.Event(tenant, corev1.EventTypeNormal, "PoolCreated", fmt.Sprintf("Tenant pool %s created", pool.Name))
-			// Report the pool is properly created
-			tenant.Status.Pools[i].State = miniov2.PoolCreated
-			// mark we are adding a new pool to the next block can act accordingly
-			addingNewPool = true
-			// push updates to status
-			if tenant, err = c.updatePoolStatus(ctx, tenant); err != nil {
-				return WrapResult(Result{}, err)
+			if poolStatusOf(tenant, ssName) == nil {
+				return WrapResult(Result{}, fmt.Errorf("pool %s has no status entry", pool.Name))
+			}
+			if poolRecreated(poolStatusOf(tenant, ssName)) {
+				// The pool was initialized before: its StatefulSet was re-created (see
+				// recreateStatefulSetForPolicy, or deleted by hand with --cascade=orphan). The servers
+				// of the other pools already have this pool in their arguments, so this is not an
+				// expansion: keep the pool initialized and do not restart MinIO.
+				c.recorder.Event(tenant, corev1.EventTypeNormal, "PoolRecreated",
+					fmt.Sprintf("StatefulSet of initialized pool %s re-created; no restart", pool.Name))
+			} else {
+				c.recorder.Event(tenant, corev1.EventTypeNormal, "PoolCreated", fmt.Sprintf("Tenant pool %s created", pool.Name))
+				// Report the pool is properly created
+				poolStatusOf(tenant, ssName).State = miniov2.PoolCreated
+				// mark we are adding a new pool to the next block can act accordingly
+				addingNewPool = true
+				// push updates to status
+				if tenant, err = c.updatePoolStatus(ctx, tenant); err != nil {
+					return WrapResult(Result{}, err)
+				}
 			}
 		}
 
@@ -1040,9 +1052,16 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 
 	var initializedPool miniov2.Pool
 	// validate each pool if it's initialized, and mark it if it is.
-	for pi, pool := range tenant.Spec.Pools {
+	for _, pool := range tenant.Spec.Pools {
+		// the pool's status entry by its StatefulSet's name: a pool added to the spec
+		// gets its entry appended at the end, wherever it is in the spec (fork note 20)
+		ssName := tenant.PoolStatefulsetName(&pool)
+		poolStatus := poolStatusOf(tenant, ssName)
+		if poolStatus == nil {
+			return WrapResult(Result{}, fmt.Errorf("pool %s has no status entry", pool.Name))
+		}
 		// get a pod for the established statefulset
-		if tenant.Status.Pools[pi].State == miniov2.PoolInitialized {
+		if poolStatus.State == miniov2.PoolInitialized {
 			initializedPool = pool
 			continue
 		}
@@ -1067,8 +1086,11 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 			restarted = true
 		}
 
-		// Report the pool is initialized.
-		tenant.Status.Pools[pi].State = miniov2.PoolInitialized
+		// Report the pool is initialized (tenant may have been replaced by a status update).
+		if poolStatus = poolStatusOf(tenant, ssName); poolStatus == nil {
+			return WrapResult(Result{}, fmt.Errorf("pool %s has no status entry", pool.Name))
+		}
+		poolStatus.State = miniov2.PoolInitialized
 		// push updates to status
 		if tenant, err = c.updatePoolStatus(ctx, tenant); err != nil {
 			return WrapResult(Result{}, err)
@@ -1186,17 +1208,31 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 			return WrapResult(Result{}, err)
 		}
 
-		for i, pool := range tenant.Spec.Pools {
+		for _, pool := range tenant.Spec.Pools {
 			// Now proceed to make the yaml changes for the tenant statefulset.
+			ssName := tenant.PoolStatefulsetName(&pool)
 			ss := statefulsets.NewPool(&statefulsets.NewPoolArgs{
 				Tenant:          tenant,
 				SkipEnvVars:     skipEnvVars,
 				Pool:            &pool,
-				PoolStatus:      &tenant.Status.Pools[i],
+				PoolStatus:      poolStatusOf(tenant, ssName),
 				ServiceName:     tenant.MinIOHLServiceName(),
 				HostsTemplate:   c.hostsTemplate,
 				OperatorVersion: c.operatorVersion,
 			})
+			// podManagementPolicy cannot change in place: keep the live one, a new
+			// policy is applied by re-creating the StatefulSet (fork note 20). Never
+			// write over a StatefulSet that is being deleted: an update without its
+			// finalizers would drop the orphan finalizer, and its pods would go with
+			// it. The live resourceVersion turns a stale cache into a conflict.
+			if live, err := c.statefulSetLister.StatefulSets(tenant.Namespace).Get(ssName); err == nil {
+				if live.DeletionTimestamp != nil {
+					return WrapResult(Result{RequeueAfter: 2 * time.Second}, nil)
+				}
+				ss.Spec.PodManagementPolicy = live.Spec.PodManagementPolicy
+				ss.ResourceVersion = live.ResourceVersion
+				ss.Finalizers = live.Finalizers
+			}
 			if _, err = c.kubeClientSet.AppsV1().StatefulSets(tenant.Namespace).Update(ctx, ss, uOpts); err != nil {
 				return WrapResult(Result{}, err)
 			}
@@ -1206,7 +1242,8 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 	}
 
 	// This loop will take care of updating the statefulset for each pool
-	for i, pool := range tenant.Spec.Pools {
+	recreating := false
+	for _, pool := range tenant.Spec.Pools {
 		// Get the StatefulSet with the name specified in Tenant.status.pools[i].SSName
 		// if this index is in the status of pools use it, else capture the desired name in the status and store it
 		ssName := tenant.PoolStatefulsetName(&pool)
@@ -1247,11 +1284,14 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 			Tenant:          tenant,
 			SkipEnvVars:     skipEnvVars,
 			Pool:            &pool,
-			PoolStatus:      &tenant.Status.Pools[i],
+			PoolStatus:      poolStatusOf(tenant, ssName),
 			ServiceName:     tenant.MinIOHLServiceName(),
 			HostsTemplate:   c.hostsTemplate,
 			OperatorVersion: c.operatorVersion,
 		})
+		// the generation before the update below: unchanged after it means the spec was
+		// already as the Tenant wants it (fork note 20)
+		generationBefore := existingStatefulSet.Generation
 		// Verify if this pool matches the spec on the tenant (resources, affinity, sidecars, etc)
 		poolMatchesSS, err := poolSSMatchesSpec(expectedStatefulSet, existingStatefulSet)
 		if err != nil {
@@ -1295,6 +1335,19 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 			return WrapResult(Result{}, nil)
 		}
 
+		// A podManagementPolicy the StatefulSet cannot take in place: re-create it, the
+		// pods stay; the next sync creates it again from the Tenant (fork note 20).
+		poolRecreating, err := recreateStatefulSetForPolicy(ctx, c.kubeClientSet, c.recorder, tenant, existingStatefulSet,
+			expectedStatefulSet.Spec.PodManagementPolicy, existingStatefulSet.Generation == generationBefore,
+			statefulSetRecreateBlocker(existingStatefulSet, expectedStatefulSet))
+		if err != nil {
+			return WrapResult(Result{}, err)
+		}
+		if poolRecreating {
+			recreating = true
+			continue
+		}
+
 		// check if the system config has changed
 		// if changed, minio request the systemCfg must be the same to restart.
 		expectedSystemCfg, err := c.getSystemCfgFromStatefulSet(ctx, expectedStatefulSet)
@@ -1312,6 +1365,11 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 				return WrapResult(Result{}, err)
 			}
 		}
+	}
+
+	if recreating {
+		// the deleted StatefulSets are created again by the next sync
+		return WrapResult(Result{RequeueAfter: 2 * time.Second}, nil)
 	}
 
 	// Handle PVC expansion

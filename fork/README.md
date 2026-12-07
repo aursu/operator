@@ -63,4 +63,5 @@ A release `v7.1.1-aursu.<N>` is a pull request, then a tag; the tag starts
 | 16 | [CI: release versions checked against the tag, informers checked in kind tests](notes/16-ci-release-versions-bookmarks.md) |
 | 17 | [Upstream documentation points to the fork](notes/17-docs-point-to-the-fork.md) |
 | 18 | [The ubi-micro base image digest is served for a week](notes/18-ubi-micro-weekly-digest.md) |
+| 20 | [A pool's StatefulSet is re-created for podManagementPolicy, without a MinIO restart](notes/20-pool-statefulset-recreate.md) |
 | 21 | [The sidecar's readiness probe starts at once](notes/21-sidecar-readiness-no-delay.md) |
