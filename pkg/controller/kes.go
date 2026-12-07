@@ -260,16 +260,36 @@ func (c *Controller) checkKESStatus(ctx context.Context, tenant *miniov2.Tenant,
 			}
 
 			// if the KES StatefulSet doesn't match the spec
+			if !kesStatefulSetMatchesSpec && existingStatefulSet.DeletionTimestamp != nil {
+				// being re-created (fork note 20): an update now would drop the orphan
+				// finalizer, and the KES pods would be deleted with the StatefulSet
+				return nil
+			}
 			if !kesStatefulSetMatchesSpec {
 				ks := statefulsets.NewForKES(tenant, svc.Name)
+				// podManagementPolicy cannot change in place: the update keeps the live one,
+				// and a new one is applied by re-creating the StatefulSet below (fork note 20).
+				// The live resourceVersion turns a stale cache into a conflict.
+				policy := ks.Spec.PodManagementPolicy
+				ks.Spec.PodManagementPolicy = existingStatefulSet.Spec.PodManagementPolicy
+				ks.ResourceVersion = existingStatefulSet.ResourceVersion
+				ks.Finalizers = existingStatefulSet.Finalizers
 				if tenant, err = c.updateTenantStatus(ctx, tenant, StatusUpdatingKES, totalAvailableReplicas); err != nil {
 					return err
 				}
-				if _, err = c.kubeClientSet.AppsV1().StatefulSets(tenant.Namespace).Update(ctx, ks, uOpts); err != nil {
+				updated, err := c.kubeClientSet.AppsV1().StatefulSets(tenant.Namespace).Update(ctx, ks, uOpts)
+				if err != nil {
 					c.recorder.Event(tenant, corev1.EventTypeWarning, "StsFailed", fmt.Sprintf("KES Statefulset failed to update: %s", err))
 					return err
 				}
-				c.recorder.Event(tenant, corev1.EventTypeNormal, "StsUpdated", "KES Statefulset Updated")
+				if updated.Generation != existingStatefulSet.Generation {
+					c.recorder.Event(tenant, corev1.EventTypeNormal, "StsUpdated", "KES Statefulset Updated")
+				}
+				// the next sync creates the deleted StatefulSet again (the not-found branch above)
+				if _, err = recreateStatefulSetForPolicy(ctx, c.kubeClientSet, c.recorder, tenant, updated, policy,
+					updated.Generation == existingStatefulSet.Generation, statefulSetRecreateBlocker(updated, ks)); err != nil {
+					return err
+				}
 			}
 		}
 	}

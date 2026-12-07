@@ -173,7 +173,10 @@ measured with 4.
    kubectl -n <tenant namespace> delete pod -l v1.min.io/tenant=<tenant>
    ```
    The tenant is unavailable for about 20 s (19 s on the test cluster). Restarting
-   them one by one makes them wait as in the rule above.
+   them one by one makes them wait as in the rule above. "All at once" holds for
+   `spec.podManagementPolicy: Parallel`; with `OrderedReady` the StatefulSet brings
+   the pods back one at a time and the window grows with the servers the erasure
+   sets need ([note 20](notes/20-pool-statefulset-recreate.md)).
 
 **Status.** During any of these the tenant's health is not green: yellow while a pod
 is not running, red when the cluster check fails, `currentState` `Waiting for Tenant
