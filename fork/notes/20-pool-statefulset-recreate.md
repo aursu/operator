@@ -1,8 +1,9 @@
 # 20 - a pool's StatefulSet is re-created for podManagementPolicy, without a MinIO restart
 
-Date: 2026-12-06, revised 2026-12-07 after a review of the first version
-(the re-create could leave a tenant of several pools on two pod templates for
-good, and found the pool's status by its index in the spec).
+Date: 2026-12-06, revised 2026-12-07 after two reviews (the re-create could
+leave a tenant of several pools on two pod templates for good; the pool's
+status was found by its index in the spec; a blind update could strip a
+terminating StatefulSet's orphan finalizer).
 
 ## What
 
@@ -11,7 +12,7 @@ good, and found the pool's status by its index in the spec).
    (`pkg/controller/pool-recreate.go`): the pods, their volumes and claims
    stay. The next sync creates the StatefulSet again from the Tenant (the
    existing "Deploying pool" path) and it adopts the pods. Event
-   `PoolStatefulSetRecreated` on the Tenant. A StatefulSet the Tenant does
+   `StatefulSetRecreated` on the Tenant. A StatefulSet the Tenant does
    not control is left alone.
 2. **Only when the new StatefulSet is the old one with another policy**, so
    that its pods are adopted with the same revision and nothing restarts:
@@ -36,14 +37,24 @@ good, and found the pool's status by its index in the spec).
    StatefulSet deleted by hand with `--cascade=orphan`. **The status entry is
    found by the StatefulSet's name** (`poolStatusOf`), not by the pool's index
    in the spec: a pool added to the spec gets its entry appended at the end of
-   the status, wherever it is in the spec. The same lookup now gives `NewPool`
-   its pool status in the create, update and in-place update paths.
+   the status, wherever it is in the spec. The same lookup is used in the
+   create path, the update and in-place update paths (`NewPool`'s pool status),
+   and the loop that marks pools initialized and restarts MinIO for a new one
+   (with the index, a pool inserted second-to-last made the Operator restart
+   MinIO through a pod of the new pool, which failed on every sync).
 5. KES: its StatefulSet takes the Tenant's policy too, and was updated with
    the whole object, which the API refuses for a new policy - every sync
    failed. The update now keeps the live policy, and a new one re-creates the
    KES StatefulSet the same way (1, 2).
 6. After a successful in-place update the Operator writes every pool's whole
    StatefulSet; it now keeps the live policy there as well.
+7. **No update of a StatefulSet that is being deleted.** The in-place update
+   path and the KES update wrote a fresh object without finalizers and without
+   a resourceVersion; on a StatefulSet that is being deleted with orphan
+   propagation that removes the `orphan` finalizer, the StatefulSet goes at
+   once and its pods are garbage-collected with it. Both now wait (requeue)
+   while the StatefulSet is being deleted, and send the live
+   resourceVersion and finalizers, so a stale cache gives a conflict.
 
 ## Why
 
@@ -151,11 +162,13 @@ expansion without the restart the other servers need to learn the new pool.
   no event.
 - Kind, `testing/pool-recreate.sh` (CI job `test-pool-recreate`): a tenant of
   two pools (the second added as an expansion); `Parallel` -> `OrderedReady`
-  alone: both StatefulSets re-created, the same pods with the same restart
-  counts, no MinIO restart by the Operator; then `OrderedReady` -> `Parallel`
-  together with a new pod annotation in one edit: both StatefulSets
-  `Parallel`, all 8 pods with the annotation, no image inconsistency, tenant
-  `Initialized`.
+  alone: both StatefulSets re-created, the same 8 pods with the same restart
+  counts, no MinIO restart by the Operator; the second pool's StatefulSet
+  deleted by hand with `--cascade=orphan`: the same; then `OrderedReady` ->
+  `Parallel` together with an image change in one edit (the test image by
+  digest: an image change for the Operator, the same binary for MinIO): both
+  StatefulSets `Parallel`, all 8 pods on the new image, no image
+  inconsistency, tenant `Initialized`.
 
 ## Not covered
 
@@ -168,3 +181,8 @@ expansion without the restart the other servers need to learn the new pool.
 - A pool inserted mid-list in the spec: MinIO's own handling of a pool order
   that differs from the servers' arguments is not checked here; this note
   only makes the Operator treat it as the expansion it is.
+- A Tenant image edit in the seconds between the delete and the create gives
+  the re-created pool the new image while the other pools keep the old one;
+  the sync then stops at the image consistency check, as with a StatefulSet
+  deleted by hand on `.6`.
+- KES tenants have no Kind test here; the KES path is covered by reading.

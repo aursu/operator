@@ -260,12 +260,20 @@ func (c *Controller) checkKESStatus(ctx context.Context, tenant *miniov2.Tenant,
 			}
 
 			// if the KES StatefulSet doesn't match the spec
+			if !kesStatefulSetMatchesSpec && existingStatefulSet.DeletionTimestamp != nil {
+				// being re-created (fork note 20): an update now would drop the orphan
+				// finalizer, and the KES pods would be deleted with the StatefulSet
+				return nil
+			}
 			if !kesStatefulSetMatchesSpec {
 				ks := statefulsets.NewForKES(tenant, svc.Name)
 				// podManagementPolicy cannot change in place: the update keeps the live one,
-				// and a new one is applied by re-creating the StatefulSet below (fork note 20)
+				// and a new one is applied by re-creating the StatefulSet below (fork note 20).
+				// The live resourceVersion turns a stale cache into a conflict.
 				policy := ks.Spec.PodManagementPolicy
 				ks.Spec.PodManagementPolicy = existingStatefulSet.Spec.PodManagementPolicy
+				ks.ResourceVersion = existingStatefulSet.ResourceVersion
+				ks.Finalizers = existingStatefulSet.Finalizers
 				if tenant, err = c.updateTenantStatus(ctx, tenant, StatusUpdatingKES, totalAvailableReplicas); err != nil {
 					return err
 				}

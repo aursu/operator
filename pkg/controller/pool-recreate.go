@@ -107,8 +107,9 @@ func recreateStatefulSetForPolicy(ctx context.Context, kubeClient kubernetes.Int
 	if blocker != "" {
 		msg := fmt.Sprintf("StatefulSet %s keeps podManagementPolicy %s (the Tenant asks for %s): %s",
 			existing.Name, existing.Spec.PodManagementPolicy, policy, blocker)
-		klog.Warningf("'%s/%s': %s", tenant.Namespace, tenant.Name, msg)
+		klog.V(2).Infof("'%s/%s': %s", tenant.Namespace, tenant.Name, msg)
 		if recorder != nil {
+			// the recorder aggregates repeated events
 			recorder.Event(tenant, corev1.EventTypeWarning, "StatefulSetNotRecreated", msg)
 		}
 		return false, nil
@@ -136,7 +137,7 @@ func recreateStatefulSetForPolicy(ctx context.Context, kubeClient kubernetes.Int
 		existing.Name, policy, existing.Spec.PodManagementPolicy)
 	klog.Infof("'%s/%s': %s", tenant.Namespace, tenant.Name, msg)
 	if recorder != nil {
-		recorder.Event(tenant, corev1.EventTypeNormal, "PoolStatefulSetRecreated", msg)
+		recorder.Event(tenant, corev1.EventTypeNormal, "StatefulSetRecreated", msg)
 	}
 	return true, nil
 }

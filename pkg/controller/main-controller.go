@@ -1022,9 +1022,12 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 			if err != nil {
 				return WrapResult(Result{}, err)
 			}
+			if poolStatusOf(tenant, ssName) == nil {
+				return WrapResult(Result{}, fmt.Errorf("pool %s has no status entry", pool.Name))
+			}
 			if poolRecreated(poolStatusOf(tenant, ssName)) {
 				// The pool was initialized before: its StatefulSet was re-created (see
-				// recreatePoolStatefulSet, or deleted by hand with --cascade=orphan). The servers
+				// recreateStatefulSetForPolicy, or deleted by hand with --cascade=orphan). The servers
 				// of the other pools already have this pool in their arguments, so this is not an
 				// expansion: keep the pool initialized and do not restart MinIO.
 				c.recorder.Event(tenant, corev1.EventTypeNormal, "PoolRecreated",
@@ -1049,9 +1052,16 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 
 	var initializedPool miniov2.Pool
 	// validate each pool if it's initialized, and mark it if it is.
-	for pi, pool := range tenant.Spec.Pools {
+	for _, pool := range tenant.Spec.Pools {
+		// the pool's status entry by its StatefulSet's name: a pool added to the spec
+		// gets its entry appended at the end, wherever it is in the spec (fork note 20)
+		ssName := tenant.PoolStatefulsetName(&pool)
+		poolStatus := poolStatusOf(tenant, ssName)
+		if poolStatus == nil {
+			return WrapResult(Result{}, fmt.Errorf("pool %s has no status entry", pool.Name))
+		}
 		// get a pod for the established statefulset
-		if tenant.Status.Pools[pi].State == miniov2.PoolInitialized {
+		if poolStatus.State == miniov2.PoolInitialized {
 			initializedPool = pool
 			continue
 		}
@@ -1076,8 +1086,11 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 			restarted = true
 		}
 
-		// Report the pool is initialized.
-		tenant.Status.Pools[pi].State = miniov2.PoolInitialized
+		// Report the pool is initialized (tenant may have been replaced by a status update).
+		if poolStatus = poolStatusOf(tenant, ssName); poolStatus == nil {
+			return WrapResult(Result{}, fmt.Errorf("pool %s has no status entry", pool.Name))
+		}
+		poolStatus.State = miniov2.PoolInitialized
 		// push updates to status
 		if tenant, err = c.updatePoolStatus(ctx, tenant); err != nil {
 			return WrapResult(Result{}, err)
@@ -1208,9 +1221,17 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 				OperatorVersion: c.operatorVersion,
 			})
 			// podManagementPolicy cannot change in place: keep the live one, a new
-			// policy is applied by re-creating the StatefulSet (fork note 20)
+			// policy is applied by re-creating the StatefulSet (fork note 20). Never
+			// write over a StatefulSet that is being deleted: an update without its
+			// finalizers would drop the orphan finalizer, and its pods would go with
+			// it. The live resourceVersion turns a stale cache into a conflict.
 			if live, err := c.statefulSetLister.StatefulSets(tenant.Namespace).Get(ssName); err == nil {
+				if live.DeletionTimestamp != nil {
+					return WrapResult(Result{RequeueAfter: 2 * time.Second}, nil)
+				}
 				ss.Spec.PodManagementPolicy = live.Spec.PodManagementPolicy
+				ss.ResourceVersion = live.ResourceVersion
+				ss.Finalizers = live.Finalizers
 			}
 			if _, err = c.kubeClientSet.AppsV1().StatefulSets(tenant.Namespace).Update(ctx, ss, uOpts); err != nil {
 				return WrapResult(Result{}, err)

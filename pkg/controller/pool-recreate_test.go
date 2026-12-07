@@ -139,8 +139,8 @@ func TestRecreateStatefulSetForPolicy(t *testing.T) {
 		wantEvent  string // reason, "" for none
 	}{
 		{"same policy: nothing", sts(ordered, true, false), ordered, true, "", true, false, false, ""},
-		{"OrderedReady -> Parallel, spec settled: orphan delete", sts(ordered, true, false), parallel, true, "", true, true, true, "PoolStatefulSetRecreated"},
-		{"Parallel -> OrderedReady, spec settled: orphan delete", sts(parallel, true, false), ordered, true, "", true, true, true, "PoolStatefulSetRecreated"},
+		{"OrderedReady -> Parallel, spec settled: orphan delete", sts(ordered, true, false), parallel, true, "", true, true, true, "StatefulSetRecreated"},
+		{"Parallel -> OrderedReady, spec settled: orphan delete", sts(parallel, true, false), ordered, true, "", true, true, true, "StatefulSetRecreated"},
 		{"template just updated (a new image): wait for the next sync", sts(ordered, true, false), parallel, false, "", true, false, false, ""},
 		{"blocked (server count): kept, warning", sts(ordered, true, false), parallel, true, "its server count differs", true, false, false, "StatefulSetNotRecreated"},
 		{"not controlled by the tenant: left alone", sts(ordered, false, false), parallel, true, "", true, false, false, ""},

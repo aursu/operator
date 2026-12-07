@@ -14,10 +14,11 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 # A new podManagementPolicy re-creates the pools' StatefulSets (fork note 20):
-# on a tenant of two pools the pods stay and MinIO is not restarted; a policy
-# change made together with a pod template change converges (the template is
-# updated first, the StatefulSets are re-created after it, and both pools end
-# with the same template). This script requires: kubectl, kind, jq.
+# on a tenant of two pools the pods stay and MinIO is not restarted; a
+# StatefulSet deleted by hand with --cascade=orphan comes back without a MinIO
+# restart; a policy change made together with an image change converges (the
+# template is updated first, the StatefulSets are re-created after it, and both
+# pools end on the new image). This script requires: kubectl, kind, jq.
 
 SCRIPT_DIR=$(dirname "$0")
 export SCRIPT_DIR
@@ -26,23 +27,41 @@ source "${SCRIPT_DIR}/common.sh"
 
 namespace="tenant-lite"
 tenant="myminio"
-selector="v1.min.io/tenant=${tenant}"
+# not "selector": common.sh functions set that one
+tenant_selector="v1.min.io/tenant=${tenant}"
+
+# The test image by digest: another image reference for the same binary, so
+# the Operator takes the path of an image change (an in-place update attempt,
+# then the pod template) without servers of two versions waiting for each
+# other. Update it with TEST_MINIO_TAG.
+same_image_tag="RELEASE.2026-12-01T11-12-05Z.aursu.7"
+same_image="${TEST_MINIO_REPOSITORY}@sha256:06a781cf6efea80d19074e37e20493c199d7336472a64a422dcd23b46c51ca2a"
 
 # name, uid and restart count of the minio container, one line per pod
 function pods_state() {
-  kubectl -n "$namespace" get pods -l "$selector" -o \
+  kubectl -n "$namespace" get pods -l "$tenant_selector" -o \
     jsonpath='{range .items[*]}{.metadata.name} {.metadata.uid} {.status.containerStatuses[?(@.name=="minio")].restartCount}{"\n"}{end}' |
     sort
 }
 
+# usage: pods_state_of <number of pods>
+function pods_state_of() {
+  local state
+  state=$(pods_state)
+  if [[ $(echo "$state" | grep -c .) != "$1" ]]; then
+    echo "$state" >&2
+    die "want $1 pods of ${tenant}"
+  fi
+  echo "$state"
+}
+
 function sts_policies() {
-  kubectl -n "$namespace" get statefulsets -l "$selector" -o \
+  kubectl -n "$namespace" get statefulsets -l "$tenant_selector" -o \
     jsonpath='{range .items[*]}{.metadata.name}={.spec.podManagementPolicy}{"\n"}{end}' | sort
 }
 
 # usage: wait_policies <policy> <number of StatefulSets>
 function wait_policies() {
-
   for _ in $(seq 1 90); do
     if [[ $(sts_policies | grep -c "=$1\$") == "$2" ]]; then
       echo "wait_policies(): $2 StatefulSets with podManagementPolicy $1"
@@ -52,7 +71,7 @@ function wait_policies() {
     sleep 2
   done
   sts_policies
-  print_tenant_diagnostics "$namespace" "$selector"
+  print_tenant_diagnostics "$namespace" "$tenant_selector"
   die "the StatefulSets did not reach podManagementPolicy $1"
 }
 
@@ -68,24 +87,47 @@ function operator_restarts() {
   operator_logs | grep -c "'${namespace}/${tenant}' was restarted" || true
 }
 
-# usage: wait_pods_annotated <annotation> <value> <number of pods>
-function wait_pods_annotated() {
+# usage: expect_same_pods <state before> <restart count before>
+function expect_same_pods() {
+  local after
+  # give an unwanted pod replacement or MinIO restart time to show
+  sleep 30
+  after=$(pods_state_of 8)
+  if [[ $1 != "$after" ]]; then
+    diff <(echo "$1") <(echo "$after") || true
+    die "pods were replaced or restarted by the re-creation"
+  fi
+  if [[ $(operator_restarts) != "$2" ]]; then
+    operator_logs | grep "was restarted" || true
+    die "the Operator restarted MinIO for a re-created pool"
+  fi
+  echo "same pods, same restart counts, no MinIO restart"
+}
+
+# usage: wait_pods_image <image> <number of pods>
+function wait_pods_image() {
   local n
   for _ in $(seq 1 120); do
-    n=$(kubectl -n "$namespace" get pods -l "$selector" -o json |
-      jq --arg k "$1" --arg v "$2" '[.items[] | select(.metadata.deletionTimestamp == null and .metadata.annotations[$k] == $v and (.status.conditions // [] | any(.type == "Ready" and .status == "True")))] | length')
-    if [[ $n == "$3" ]]; then
-      echo "wait_pods_annotated(): $3 Ready pods with $1=$2"
+    n=$(kubectl -n "$namespace" get pods -l "$tenant_selector" -o json |
+      jq --arg img "$1" '[.items[] | select(.metadata.deletionTimestamp == null and
+        any(.spec.containers[]; .name == "minio" and .image == $img) and
+        (.status.conditions // [] | any(.type == "Ready" and .status == "True")))] | length')
+    if [[ $n == "$2" ]]; then
+      echo "wait_pods_image(): $2 Ready pods on $1"
       return 0
     fi
     sleep 5
   done
-  print_tenant_diagnostics "$namespace" "$selector"
-  die "the pods did not all get $1=$2 (have $n of $3)"
+  print_tenant_diagnostics "$namespace" "$tenant_selector"
+  die "the pods did not all get $1 (have $n of $2)"
 }
 
 function main() {
-  local before after restarts
+  local before restarts
+
+  if [[ ${TEST_MINIO_TAG} != "${same_image_tag}" ]]; then
+    die "TEST_MINIO_TAG is ${TEST_MINIO_TAG}: set same_image to its digest"
+  fi
 
   destroy_kind
   setup_kind
@@ -103,31 +145,28 @@ function main() {
   sts_policies
 
   echo "* Policy only: Parallel -> OrderedReady"
-  before=$(pods_state)
+  before=$(pods_state_of 8)
   restarts=$(operator_restarts)
   try kubectl -n "$namespace" patch tenant "$tenant" --type=merge -p '{"spec":{"podManagementPolicy":"OrderedReady"}}'
   wait_policies OrderedReady 2
-  # give an unwanted pod replacement or MinIO restart time to show
-  sleep 30
-  after=$(pods_state)
-  if [[ $before != "$after" ]]; then
-    diff <(echo "$before") <(echo "$after") || true
-    die "pods were replaced or restarted by the re-creation"
-  fi
-  if [[ $(operator_restarts) != "$restarts" ]]; then
-    operator_logs | grep "was restarted" || true
-    die "the Operator restarted MinIO for a re-created pool"
-  fi
-  echo "same pods, same restart counts, no MinIO restart"
+  expect_same_pods "$before" "$restarts"
   check_tenant_status "$namespace" "$tenant"
 
-  echo "* Policy and pod template in one edit: OrderedReady -> Parallel, a new pool annotation"
+  echo "* The second pool's StatefulSet deleted by hand with --cascade=orphan"
+  before=$(pods_state_of 8)
+  restarts=$(operator_restarts)
+  try kubectl -n "$namespace" delete statefulset "${tenant}-pool-1" --cascade=orphan
+  wait_policies OrderedReady 2
+  expect_same_pods "$before" "$restarts"
+  check_tenant_status "$namespace" "$tenant"
+
+  echo "* Policy and image in one edit: OrderedReady -> Parallel, ${same_image}"
   try kubectl -n "$namespace" patch tenant "$tenant" --type=merge \
-    -p '{"spec":{"podManagementPolicy":"Parallel","poolsMetadata":{"annotations":{"fork-note-20":"1"}}}}'
+    -p "{\"spec\":{\"podManagementPolicy\":\"Parallel\",\"image\":\"${same_image}\"}}"
   wait_policies Parallel 2
-  wait_pods_annotated fork-note-20 1 8
+  wait_pods_image "$same_image" 8
   if operator_logs | grep -q 'all pools are required to be on the same MinIO version'; then
-    die "the pools ended with different templates"
+    die "the pools ended on different images"
   fi
   check_tenant_status "$namespace" "$tenant"
   check_informer_bookmarks "$namespace" "$tenant"
