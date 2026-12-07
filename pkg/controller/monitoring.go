@@ -222,6 +222,17 @@ func (c *Controller) tenantsHealthMonitor() error {
 
 func (c *Controller) updateHealthStatusForTenant(tenant *miniov2.Tenant) (*miniov2.Tenant, error) {
 	// don't get the tenant cluster health if it doesn't have at least 1 pool initialized
+	// budgets turned off are deleted before any call to the tenant, which may not
+	// answer: the annotation is the way out of a drain that a budget blocks
+	// (fork note 19)
+	if pdbModeOf(tenant) == pdbDelete {
+		pdbCtx, pdbCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		if err := c.deletePoolDisruptionBudgets(pdbCtx, tenant); err != nil {
+			klog.Infof("'%s/%s' Can't delete the pool disruption budgets: %v", tenant.Namespace, tenant.Name, err)
+		}
+		pdbCancel()
+	}
+
 	oneInitialized := false
 	for _, pool := range tenant.Status.Pools {
 		if pool.State == miniov2.PoolInitialized {
@@ -322,6 +333,14 @@ func (c *Controller) updateHealthStatusForTenant(tenant *miniov2.Tenant) (*minio
 		}
 		return tenant, nil
 	}
+
+	// the pools' disruption budgets follow the erasure layout just reported
+	// (fork note 19); a failure here does not stop the health check
+	pdbCtx, pdbCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	if err := c.syncPoolDisruptionBudgets(pdbCtx, tenant, storageInfo, tenantPods.Items); err != nil {
+		klog.Infof("'%s/%s' Can't sync the pool disruption budgets: %v", tenant.Namespace, tenant.Name, err)
+	}
+	pdbCancel()
 
 	// Raw capacity: Total amount of physical disk space reserved for MinIO
 	// Raw usage: Total amount of physical disk space actually in use by MinIO

@@ -212,6 +212,68 @@ provider is down:
 2. when the provider is back, restore the previous value (or remove the entry) and
    again restart all pods at once.
 
+## Pod disruption budgets
+
+**Off by default.** When on, the Operator keeps one PodDisruptionBudget per
+pool, `<tenant>-<pool>`, sized from the erasure layout the tenant reports: one
+server per pool may be evicted at a time (`kubectl drain`, node upgrades),
+never more than the erasure sets can lose
+([note 19](notes/19-pool-disruption-budgets.md)). Off, it creates, changes and
+deletes no budget - the ones the upstream Operator v6 left stay as they are.
+
+- For every tenant: the Operator's environment, in the chart values:
+
+  ```yaml
+  operator:
+    env:
+      - name: OPERATOR_STS_ENABLED
+        value: "on"
+      - name: OPERATOR_POOL_DISRUPTION_BUDGETS
+        value: "on"
+  ```
+
+  (`operator.env` replaces the chart's list: your current list plus this
+  entry.)
+- For one tenant: the annotation `v1.min.io/pdb: enabled` on the Tenant; and
+  `v1.min.io/pdb: disabled` turns them off for one tenant when they are on for
+  all.
+- **To stop them, set `v1.min.io/pdb: disabled`.** Removing the variable or the
+  annotation leaves the budgets as they were last written - a budget of 0 stays
+  0 - because off means the Operator touches no budget. `disabled` deletes every
+  budget the tenant owns, the ones the upstream Operator v6 left included.
+
+When on:
+
+- **Drives already offline or healing** use up part of what a set can lose, and
+  Kubernetes cannot see them: the budget shrinks by them, down to
+  `maxUnavailable: 0` - no eviction from that pool until they are back. A drain
+  then waits, **also the drain of the node with the failed drive**. The way
+  out: `v1.min.io/pdb: disabled` for the time of the work; deleting that pod by
+  hand once its node is cordoned (otherwise it comes back with the same failed
+  drive); or `kubectl drain --disable-eviction`, which deletes the pods of that
+  node without asking any budget - of this tenant or of anything else on it. The Operator notices a failed drive at its next health check
+  (every 5 minutes while the tenant is green, every second while it is not).
+- **Pods that are not Ready** follow Kubernetes' default: evicted only while the
+  pool is within its budget.
+- **Budgets left by the upstream Operator v6** (`minAvailable`, same names) are
+  taken over: `minAvailable` is replaced by `maxUnavailable`.
+- **Your own budget over the tenant's pods** (another name, e.g. a selector on
+  `v1.min.io/tenant`, or an empty selector): the Operator keeps none for those
+  pools, since two budgets over one pod make every eviction of it fail. Remove
+  yours to use the Operator's.
+- Tenant annotations: `v1.min.io/pdb-max-unavailable: "<n>"` allows more servers
+  at once, capped by the layout - and in practice by about half of it: a server
+  that is away counts twice, as a pod that is not Ready and by its offline
+  drives, so 2 on a pool that can lose 2 servers lets the second eviction wait
+  for the first server to come back; `v1.min.io/pdb: disabled` deletes the
+  Operator's budgets of the tenant - also when the tenant does not answer, so it
+  is the way out of a drain a budget blocks. Applied at the next health check.
+- A pool whose layout cannot lose a single server gets no budget, with a warning
+  in the Operator log.
+- Objects written with the reduced-redundancy storage class, or before a higher
+  standard parity was set, have less parity than the budget assumes and are not
+  protected by it.
+
 ## Deleting
 
 The chart renders the CRDs. If the Application carries the
