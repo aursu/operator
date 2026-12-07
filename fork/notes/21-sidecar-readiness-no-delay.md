@@ -15,6 +15,13 @@ answers 200 as soon as the server accepts connections, 500 before. The probe
 already runs every second, so the delay protected nothing; it only postponed
 the first check by 5 s after the containers started.
 
+Ready therefore means "the MinIO process listens", not "the server is
+initialized": any HTTP answer passes, a 503 of a server still waiting for its
+peers included (`sidecar/pkg/sidecar/probes_handlers.go`). The Service and an
+`OrderedReady` StatefulSet treat such a pod as ready; so does a
+PodDisruptionBudget, which is why the budgets of [note 19](19-pool-disruption-budgets.md)
+follow the drive state the tenant reports, not the pods' readiness.
+
 Those 5 s count twice when all pods of a tenant restart:
 
 - with `podManagementPolicy: OrderedReady` the StatefulSet creates the next pod
