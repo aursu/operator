@@ -1242,3 +1242,47 @@ function check_tenant_env_valuefrom() {
   wait_config_env_value "$namespace" "$first" "$variable" fourth-value
   echo "check_tenant_env_valuefrom(): passed"
 }
+
+# maxUnavailable, minAvailable, unhealthyPodEvictionPolicy and owner kind of a budget
+function pdb_spec() {
+  kubectl -n "$1" get pdb "$2" -o \
+    jsonpath='{.spec.maxUnavailable}/{.spec.minAvailable}/{.spec.unhealthyPodEvictionPolicy}/{.metadata.ownerReferences[0].kind}' 2>/dev/null
+}
+
+# usage: wait_pdb_spec <namespace> <budget> <expected pdb_spec> <seconds>
+function wait_pdb_spec() {
+  local _
+  for _ in $(seq 1 "$4"); do
+    if [[ $(pdb_spec "$1" "$2") == "$3" ]]; then
+      echo "wait_pdb_spec(): $2 is $3"
+      return 0
+    fi
+    sleep 1
+  done
+  kubectl -n "$1" get pdb -o yaml
+  die "budget $2 is '$(pdb_spec "$1" "$2")', want '$3'"
+}
+
+# The pool's PodDisruptionBudget (fork note 19): created by the Operator with the
+# size the erasure layout allows (tenant-lite: 4 servers x 2 drives, one set of 8,
+# EC:2 -> one server), unhealthy pods always evictable; a budget as the upstream
+# Operator v6 left it (minAvailable) is taken over on a real API server.
+# usage: check_pool_disruption_budgets <namespace> <tenant>
+function check_pool_disruption_budgets() {
+  local pdb="$2-pool-0"
+  echo "check_pool_disruption_budgets(): $1/$pdb"
+  wait_pdb_spec "$1" "$pdb" "1//AlwaysAllow/Tenant" 360
+
+  echo "the budget as v6 left it: minAvailable, no eviction policy"
+  try kubectl -n "$1" patch pdb "$pdb" --type=json -p '[
+    {"op": "remove", "path": "/spec/maxUnavailable"},
+    {"op": "remove", "path": "/spec/unhealthyPodEvictionPolicy"},
+    {"op": "add", "path": "/spec/minAvailable", "value": 3}]'
+  pdb_spec "$1" "$pdb"
+  echo
+  # the health check runs every second while the tenant is not green
+  try kubectl -n "$1" delete pod "$2-pool-0-0" --wait=false
+  wait_pdb_spec "$1" "$pdb" "1//AlwaysAllow/Tenant" 300
+  try kubectl wait --namespace "$1" --for=condition=ready pod \
+    --selector "v1.min.io/tenant=$2" --timeout=300s
+}

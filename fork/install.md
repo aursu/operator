@@ -214,11 +214,29 @@ provider is down:
 The Operator keeps one PodDisruptionBudget per pool, `<tenant>-<pool>`, sized
 from the erasure layout the tenant reports: by default one server per pool may
 be evicted at a time (`kubectl drain`, node upgrades), never more than the
-erasure sets can lose. Budgets left by the upstream Operator v6 are taken over.
-Tenant annotations: `v1.min.io/pdb-max-unavailable: "<n>"` allows more servers
-at once (still capped by the layout), `v1.min.io/pdb: disabled` turns the
-budgets off. A pool that cannot lose a single server gets none, with a warning
-in the Operator log ([note 19](notes/19-pool-disruption-budgets.md)).
+erasure sets can lose ([note 19](notes/19-pool-disruption-budgets.md)).
+
+- **Drives already offline or healing** on running servers use up part of what a
+  set can lose, and Kubernetes cannot see them: the budget shrinks by them, down
+  to `maxUnavailable: 0` - no eviction from that pool until they are back. A
+  drain then waits. The Operator notices a failed drive at its next health check
+  (every 5 minutes while the tenant is green, every second while it is not).
+- **Pods that are not Ready** may always be evicted
+  (`unhealthyPodEvictionPolicy: AlwaysAllow`): they add nothing to quorum.
+- **Budgets left by the upstream Operator v6** (`minAvailable`, same names) are
+  taken over: `minAvailable` is replaced by `maxUnavailable`.
+- **Your own budget over the tenant's pods** (another name, e.g. a selector on
+  `v1.min.io/tenant`): the Operator keeps none for those pools, since two budgets
+  over one pod make every eviction of it fail. Remove yours to use the Operator's.
+- Tenant annotations: `v1.min.io/pdb-max-unavailable: "<n>"` allows more servers
+  at once (still capped by the layout); `v1.min.io/pdb: disabled` deletes the
+  Operator's budgets - also when the tenant does not answer, so it is the way out
+  of a drain a budget blocks. Applied at the next health check.
+- A pool whose layout cannot lose a single server gets no budget, with a warning
+  in the Operator log.
+- Objects written with the reduced-redundancy storage class, or before a higher
+  standard parity was set, have less parity than the budget assumes and are not
+  protected by it.
 
 ## Deleting
 

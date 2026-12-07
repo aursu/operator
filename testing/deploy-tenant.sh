@@ -33,6 +33,8 @@ function main() {
 
     check_tenant_env_valuefrom tenant-lite myminio
 
+    check_pool_disruption_budgets tenant-lite myminio
+
     destroy_kind
 }
 
