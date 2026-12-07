@@ -749,7 +749,11 @@ func getSideCarContainer(t *miniov2.Tenant, pool *miniov2.Pool) corev1.Container
 				HTTPHeaders: nil,
 			},
 		},
-		InitialDelaySeconds: 5,
+		// No initial delay: /ready answers once the local MinIO accepts connections and
+		// fails before, and the probe runs every second. A delay only postpones the first
+		// check - with podManagementPolicy OrderedReady it was added to every pod of an
+		// all-pods restart, and the Service waits for Ready too (fork note 21).
+		InitialDelaySeconds: 0,
 		PeriodSeconds:       1,
 		FailureThreshold:    1,
 	}
