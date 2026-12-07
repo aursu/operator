@@ -32,6 +32,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -51,14 +52,19 @@ import (
 )
 
 const (
-	// PDBAnnotation on a Tenant: "disabled" turns the pool disruption budgets
-	// off; the Operator then deletes the budgets it owns for the tenant.
+	// PDBEnv turns the pool disruption budgets on for every tenant ("on");
+	// off by default.
+	PDBEnv = "OPERATOR_POOL_DISRUPTION_BUDGETS"
+	// PDBAnnotation on a Tenant overrides PDBEnv: "enabled" turns the pool
+	// disruption budgets on for the tenant, "disabled" turns them off and the
+	// Operator deletes the budgets it owns for the tenant.
 	PDBAnnotation = "v1.min.io/pdb"
 	// PDBMaxUnavailableAnnotation on a Tenant: the number of servers of a pool
 	// that may be evicted at once. Capped by what the erasure layout allows.
 	PDBMaxUnavailableAnnotation = "v1.min.io/pdb-max-unavailable"
-	// pdbDisabled is the value of PDBAnnotation that turns the budgets off.
+	// pdbDisabled and pdbEnabled are the values of PDBAnnotation.
 	pdbDisabled = "disabled"
+	pdbEnabled  = "enabled"
 	// defaultPDBMaxUnavailable is one server per pool at a time.
 	defaultPDBMaxUnavailable = 1
 )
@@ -192,31 +198,63 @@ func serversPoolCanLose(l poolLayout) int {
 	return drives / l.DrivesPerServerInSet
 }
 
-// wantedPDBMaxUnavailable is the tenant's choice: (0, false) when the budgets
-// are off, else the requested servers per pool (default one).
-func wantedPDBMaxUnavailable(tenant *miniov2.Tenant) (int, bool) {
-	annotations := tenant.GetAnnotations()
-	if strings.EqualFold(strings.TrimSpace(annotations[PDBAnnotation]), pdbDisabled) {
-		return 0, false
+// pdbMode is what the Operator does with a tenant's pool disruption budgets.
+type pdbMode int
+
+const (
+	// pdbOff: nothing - no budget created, changed or deleted, including the
+	// ones the upstream Operator v6 left (the default).
+	pdbOff pdbMode = iota
+	// pdbDelete: the tenant's own budgets are deleted (annotation "disabled").
+	pdbDelete
+	// pdbOn: one budget per pool, kept to the layout.
+	pdbOn
+)
+
+// pdbModeOf is the tenant's mode: its PDBAnnotation, else PDBEnv.
+func pdbModeOf(tenant *miniov2.Tenant) pdbMode {
+	v := strings.TrimSpace(tenant.GetAnnotations()[PDBAnnotation])
+	switch {
+	case strings.EqualFold(v, pdbDisabled):
+		logPDBOnChange(tenant, pdbLogMode, "")
+		return pdbDelete
+	case strings.EqualFold(v, pdbEnabled):
+		logPDBOnChange(tenant, pdbLogMode, "")
+		return pdbOn
+	case v != "":
+		logPDBOnChange(tenant, pdbLogMode, fmt.Sprintf("annotation %s=%q is neither %q nor %q, using the Operator's %s",
+			PDBAnnotation, v, pdbEnabled, pdbDisabled, PDBEnv))
+	default:
+		logPDBOnChange(tenant, pdbLogMode, "")
 	}
+	if strings.EqualFold(strings.TrimSpace(os.Getenv(PDBEnv)), "on") {
+		return pdbOn
+	}
+	return pdbOff
+}
+
+// wantedPDBMaxUnavailable is the requested servers per pool (default one).
+func wantedPDBMaxUnavailable(tenant *miniov2.Tenant) int {
+	annotations := tenant.GetAnnotations()
 	if v, ok := annotations[PDBMaxUnavailableAnnotation]; ok {
 		n, err := strconv.Atoi(strings.TrimSpace(v))
 		if err == nil && n >= 1 {
 			logPDBOnChange(tenant, pdbLogAnnotation, "")
-			return n, true
+			return n
 		}
 		logPDBOnChange(tenant, pdbLogAnnotation, fmt.Sprintf("annotation %s=%q is not a number >= 1, using %d",
 			PDBMaxUnavailableAnnotation, v, defaultPDBMaxUnavailable))
-		return defaultPDBMaxUnavailable, true
+		return defaultPDBMaxUnavailable
 	}
 	logPDBOnChange(tenant, pdbLogAnnotation, "")
-	return defaultPDBMaxUnavailable, true
+	return defaultPDBMaxUnavailable
 }
 
 // Keys of the tenant-wide messages of logPDBOnChange (pool keys are pool names).
 const (
 	pdbLogAnnotation = " annotation"
 	pdbLogLayout     = " layout"
+	pdbLogMode       = " mode"
 )
 
 // pdbLogged holds the last message logged per tenant and key (a pool name, or
@@ -281,13 +319,13 @@ func foreignBudget(tenant *miniov2.Tenant, budgets []policyv1.PodDisruptionBudge
 // layout and the spec disagree (a pool being added or decommissioned), never
 // touches a budget the tenant does not own, and gives a pool no budget of its
 // own while another budget covers its pods (two budgets over one pod make every
-// eviction of it fail). With the budgets turned off it does nothing: the health
-// check deletes them before it calls the tenant.
+// eviction of it fail). Only in pdbOn mode; with "disabled" the health check
+// deletes the tenant's budgets before it calls the tenant.
 func (c *Controller) syncPoolDisruptionBudgets(ctx context.Context, tenant *miniov2.Tenant, info madmin.StorageInfo, pods []corev1.Pod) error {
-	wanted, enabled := wantedPDBMaxUnavailable(tenant)
-	if !enabled {
+	if pdbModeOf(tenant) != pdbOn {
 		return nil
 	}
+	wanted := wantedPDBMaxUnavailable(tenant)
 
 	layouts, err := poolLayouts(info)
 	if err != nil {

@@ -211,10 +211,30 @@ provider is down:
 
 ## Pod disruption budgets
 
-The Operator keeps one PodDisruptionBudget per pool, `<tenant>-<pool>`, sized
-from the erasure layout the tenant reports: by default one server per pool may
-be evicted at a time (`kubectl drain`, node upgrades), never more than the
-erasure sets can lose ([note 19](notes/19-pool-disruption-budgets.md)).
+**Off by default.** When on, the Operator keeps one PodDisruptionBudget per
+pool, `<tenant>-<pool>`, sized from the erasure layout the tenant reports: one
+server per pool may be evicted at a time (`kubectl drain`, node upgrades),
+never more than the erasure sets can lose
+([note 19](notes/19-pool-disruption-budgets.md)). Off, it creates, changes and
+deletes no budget - the ones the upstream Operator v6 left stay as they are.
+
+- For every tenant: the Operator's environment, in the chart values:
+
+  ```yaml
+  operator:
+    env:
+      - name: OPERATOR_STS_ENABLED
+        value: "on"
+      - name: OPERATOR_POOL_DISRUPTION_BUDGETS
+        value: "on"
+  ```
+
+  (`operator.env` replaces the chart's list: keep its entries.)
+- For one tenant: the annotation `v1.min.io/pdb: enabled` on the Tenant; and
+  `v1.min.io/pdb: disabled` turns them off for one tenant when they are on for
+  all.
+
+When on:
 
 - **Drives already offline or healing** use up part of what a set can lose, and
   Kubernetes cannot see them: the budget shrinks by them, down to
@@ -234,8 +254,8 @@ erasure sets can lose ([note 19](notes/19-pool-disruption-budgets.md)).
   yours to use the Operator's.
 - Tenant annotations: `v1.min.io/pdb-max-unavailable: "<n>"` allows more servers
   at once (still capped by the layout); `v1.min.io/pdb: disabled` deletes the
-  Operator's budgets - also when the tenant does not answer, so it is the way out
-  of a drain a budget blocks. Applied at the next health check.
+  Operator's budgets of the tenant - also when the tenant does not answer, so it
+  is the way out of a drain a budget blocks. Applied at the next health check.
 - A pool whose layout cannot lose a single server gets no budget, with a warning
   in the Operator log.
 - Objects written with the reduced-redundancy storage class, or before a higher

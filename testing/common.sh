@@ -1284,16 +1284,36 @@ function evict_dry_run() {
     kubectl create --raw "/api/v1/namespaces/$1/pods/$2/eviction?dryRun=All" -f -
 }
 
-# The pool's PodDisruptionBudget (fork note 19): created by the Operator with the
-# size the erasure layout allows (tenant-lite: 4 servers x 2 drives, one set of 8,
-# EC:2 -> one server); a budget as the upstream Operator v6 left it (minAvailable)
-# is taken over on a real API server; an eviction is allowed while all pods are
-# Ready and refused while one is not.
+# The pool's PodDisruptionBudget (fork note 19): off by default (the Operator is
+# installed without OPERATOR_POOL_DISRUPTION_BUDGETS); turned on for the tenant by
+# its annotation, the Operator creates it with the size the erasure layout allows
+# (tenant-lite: 4 servers x 2 drives, one set of 8, EC:2 -> one server); a budget
+# as the upstream Operator v6 left it (minAvailable) is taken over on a real API
+# server; an eviction is allowed while all pods are Ready and refused while one
+# is not.
 # usage: check_pool_disruption_budgets <namespace> <tenant>
 function check_pool_disruption_budgets() {
-  local pdb="$2-pool-0"
+  local pdb="$2-pool-0" _
   echo "check_pool_disruption_budgets(): $1/$pdb"
-  wait_pdb_spec "$1" "$pdb" "1///Tenant" 360
+
+  echo "off by default: no budget once the health check has seen the tenant"
+  for _ in $(seq 1 300); do
+    [[ $(kubectl -n "$1" get tenant "$2" -o jsonpath='{.status.healthStatus}') == green ]] && break
+    sleep 1
+  done
+  [[ $(kubectl -n "$1" get tenant "$2" -o jsonpath='{.status.healthStatus}') == green ]] ||
+    die "tenant $2 not green"
+  if kubectl -n "$1" get pdb "$pdb" >/dev/null 2>&1; then
+    die "budget $pdb exists although the budgets are off by default"
+  fi
+
+  echo "on for the tenant by its annotation"
+  try kubectl -n "$1" annotate tenant "$2" v1.min.io/pdb=enabled --overwrite
+  # the health check runs every second while the tenant is not green
+  try kubectl -n "$1" delete pod "$2-pool-0-0" --wait=true
+  wait_pdb_spec "$1" "$pdb" "1///Tenant" 300
+  try kubectl wait --namespace "$1" --for=condition=ready pod \
+    --selector "v1.min.io/tenant=$2" --timeout=300s
 
   echo "the budget as v6 left it: minAvailable"
   try kubectl -n "$1" patch pdb "$pdb" --type=json -p '[

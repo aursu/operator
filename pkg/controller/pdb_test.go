@@ -244,20 +244,76 @@ func TestWantedPDBMaxUnavailable(t *testing.T) {
 	tests := []struct {
 		annotations map[string]string
 		want        int
-		enabled     bool
 	}{
-		{nil, 1, true},
-		{map[string]string{PDBAnnotation: "disabled"}, 0, false},
-		{map[string]string{PDBAnnotation: " Disabled "}, 0, false},
-		{map[string]string{PDBMaxUnavailableAnnotation: "2"}, 2, true},
-		{map[string]string{PDBMaxUnavailableAnnotation: "0"}, 1, true},
-		{map[string]string{PDBMaxUnavailableAnnotation: "two"}, 1, true},
+		{nil, 1},
+		{map[string]string{PDBMaxUnavailableAnnotation: "2"}, 2},
+		{map[string]string{PDBMaxUnavailableAnnotation: "0"}, 1},
+		{map[string]string{PDBMaxUnavailableAnnotation: "two"}, 1},
 	}
 	for _, tt := range tests {
 		tenant := &miniov2.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "t", Annotations: tt.annotations}}
-		got, enabled := wantedPDBMaxUnavailable(tenant)
-		if got != tt.want || enabled != tt.enabled {
-			t.Errorf("%v: got (%d, %v), want (%d, %v)", tt.annotations, got, enabled, tt.want, tt.enabled)
+		if got := wantedPDBMaxUnavailable(tenant); got != tt.want {
+			t.Errorf("%v: got %d, want %d", tt.annotations, got, tt.want)
+		}
+	}
+}
+
+func TestPDBModeOf(t *testing.T) {
+	tests := []struct {
+		env        string
+		annotation string
+		want       pdbMode
+	}{
+		{"", "", pdbOff},
+		{"off", "", pdbOff},
+		{"on", "", pdbOn},
+		{" ON ", "", pdbOn},
+		{"", "enabled", pdbOn},
+		{"", " Enabled ", pdbOn},
+		{"on", "disabled", pdbDelete},
+		{"", "disabled", pdbDelete},
+		{"on", "maybe", pdbOn},
+		{"", "maybe", pdbOff},
+	}
+	for _, tt := range tests {
+		t.Setenv(PDBEnv, tt.env)
+		tenant := &miniov2.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "t", Namespace: "ns"}}
+		if tt.annotation != "" {
+			tenant.Annotations = map[string]string{PDBAnnotation: tt.annotation}
+		}
+		if got := pdbModeOf(tenant); got != tt.want {
+			t.Errorf("%s=%q, annotation %q: mode %d, want %d", PDBEnv, tt.env, tt.annotation, got, tt.want)
+		}
+	}
+}
+
+// Off by default: no budget created, changed or deleted - the ones the upstream
+// Operator v6 left included; the annotation turns them on for one tenant.
+func TestPoolDisruptionBudgetsOffByDefault(t *testing.T) {
+	ctx := context.Background()
+	t.Setenv(PDBEnv, "")
+	twoPools := storageInfoFor([]struct{ servers, drives, setSize, parity int }{{7, 2, 14, 4}, {7, 2, 14, 4}})
+
+	tenant := pdbTestTenant(nil, 7, 7)
+	c, cli := pdbTestController(t, v6PDB(tenant, "pool-0", true))
+	if err := c.syncPoolDisruptionBudgets(ctx, tenant, twoPools, nil); err != nil {
+		t.Fatal(err)
+	}
+	if pdb := getPDB(t, cli, "t-pool-0"); pdb == nil || pdb.Spec.MinAvailable == nil || pdb.Spec.MaxUnavailable != nil {
+		t.Errorf("off: the v6 budget was changed or deleted: %+v", pdb)
+	}
+	if getPDB(t, cli, "t-pool-1") != nil {
+		t.Error("off: a budget was created")
+	}
+
+	tenant = pdbTestTenant(map[string]string{PDBAnnotation: "enabled"}, 7, 7)
+	c, cli = pdbTestController(t, v6PDB(tenant, "pool-0", true))
+	if err := c.syncPoolDisruptionBudgets(ctx, tenant, twoPools, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"t-pool-0", "t-pool-1"} {
+		if pdb := getPDB(t, cli, name); pdb == nil || pdb.Spec.MaxUnavailable == nil || pdb.Spec.MaxUnavailable.IntValue() != 1 {
+			t.Errorf("enabled by annotation: %s = %+v, want maxUnavailable 1", name, pdb)
 		}
 	}
 }
@@ -325,6 +381,7 @@ func getPDB(t *testing.T, cli client.Client, name string) *policyv1.PodDisruptio
 
 func TestSyncPoolDisruptionBudgets(t *testing.T) {
 	ctx := context.Background()
+	t.Setenv(PDBEnv, "on")
 	twoPools := storageInfoFor([]struct{ servers, drives, setSize, parity int }{{7, 2, 14, 4}, {7, 2, 14, 4}})
 	onePool := storageInfoFor([]struct{ servers, drives, setSize, parity int }{{7, 2, 14, 4}})
 

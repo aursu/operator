@@ -2,7 +2,7 @@
 
 Date: 2026-12-06, revised 2026-12-07 after two reviews (drive state, a second
 budget over the same pods, unhealthy pods, the `disabled` annotation on a
-tenant that does not answer).
+tenant that does not answer) and made opt-in (off by default).
 
 ## Problem
 
@@ -26,7 +26,15 @@ at once: 6 drives of a set that can lose 4.
 
 ## Change
 
-`pkg/controller/pdb.go`, called by the health check
+**Off by default.** On for every tenant with the Operator's environment
+`OPERATOR_POOL_DISRUPTION_BUDGETS=on`; per tenant the annotation
+`v1.min.io/pdb: enabled` turns them on and `v1.min.io/pdb: disabled` turns them
+off (the Operator then deletes the budgets it owns for the tenant). Off -
+neither variable nor annotation - the Operator creates, changes and deletes no
+budget, the upstream v6 leftovers included: the behaviour of `v7.1.1-aursu.6`.
+A value of the annotation other than these two is logged and ignored.
+
+When on, `pkg/controller/pdb.go`, called by the health check
 (`updateHealthStatusForTenant`) right after a successful `StorageInfo`:
 
 - **Layout from the tenant itself.** Per pool: the set size
@@ -92,6 +100,16 @@ at once: 6 drives of a set that can lose 4.
 - RBAC: the Operator's ClusterRole kept the `policy/poddisruptionbudgets`
   rights after #2338; it lists pods already.
 
+## Why off by default
+
+A budget changes how the whole cluster is maintained: a drain waits, and while
+drives are missing it waits until they are back. Upstream removed the budgets
+in v7.0.0, so a cluster coming from upstream v7 has none, and one from v6 has
+the old ones, unmanaged. Turning them on silently with an Operator upgrade would
+change node maintenance for every user of this fork; it is a decision per
+cluster (the variable) or per tenant (the annotation). It also keeps a mistake
+in this logic away from the tenants that did not ask for it.
+
 ## Why not the obvious alternatives
 
 - **Upstream's formula back.** It counts servers, not drives in a set, and is
@@ -119,8 +137,9 @@ at once: 6 drives of a set that can lose 4.
 
 ## Effect on running tenants
 
-No pod is restarted: only PodDisruptionBudget objects are created or updated,
-at the first health check after the upgrade. A v6 budget changes from
+None while the budgets are off (the default). When they are turned on, no pod
+is restarted: only PodDisruptionBudget objects are created or updated, at the
+first health check after that. A v6 budget changes from
 `minAvailable: <half + 1>` to `maxUnavailable: 1`; a drain then evicts one
 server of a pool at a time and waits for it to come back (`kubectl drain`
 retries). Deleting pods (`kubectl delete pod`, the Operator's own restarts,
@@ -158,7 +177,12 @@ retries). Deleting pods (`kubectl delete pod`, the Operator's own restarts,
   does (one parity, `DrivesPerSet`); a pool of sets of 8 after one of sets of
   16 (EC:4, data = parity there); offline and healing drives, the most of one
   set; a drive in an unknown pool and a pool without drives are errors.
-- `TestWantedPDBMaxUnavailable`: default, `disabled`, a number, invalid values.
+- `TestWantedPDBMaxUnavailable`: default, a number, invalid values.
+- `TestPDBModeOf`: the variable on or off, the annotation `enabled`,
+  `disabled` or another value, in every combination.
+- `TestPoolDisruptionBudgetsOffByDefault`: off, a v6 budget is neither changed
+  nor deleted and no budget is created; the annotation `enabled` turns them on
+  for one tenant.
 - `TestSyncPoolDisruptionBudgets` (controller-runtime fake client): a v6 budget
   taken over and the missing one created; the annotation capped by the layout;
   a foreign budget of the same name untouched; a foreign budget of another name
@@ -170,8 +194,10 @@ retries). Deleting pods (`kubectl delete pod`, the Operator's own restarts,
   the budget to 1, then 0, and it grows back; a server whose drives are not back
   keeps the budget at 0 whatever its pod; two pools of different set sizes with
   one reported parity.
-- Kind (`testing/deploy-tenant.sh`, `check_pool_disruption_budgets`): the
-  tenant's budget `myminio-pool-0` is `maxUnavailable: 1`, owned by the Tenant;
+- Kind (`testing/deploy-tenant.sh`, `check_pool_disruption_budgets`): no budget
+  while off (the Operator installed without the variable, the tenant green);
+  with the annotation `enabled` the tenant's budget `myminio-pool-0` is
+  `maxUnavailable: 1`, owned by the Tenant;
   patched back to a v6 budget (`minAvailable: 3`), it is taken over again on a
   real API server; an eviction (dry run) is allowed with all pods Ready and
   refused while one is not.

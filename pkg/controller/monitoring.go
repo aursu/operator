@@ -225,7 +225,7 @@ func (c *Controller) updateHealthStatusForTenant(tenant *miniov2.Tenant) (*minio
 	// budgets turned off are deleted before any call to the tenant, which may not
 	// answer: the annotation is the way out of a drain that a budget blocks
 	// (fork note 19)
-	if _, enabled := wantedPDBMaxUnavailable(tenant); !enabled {
+	if pdbModeOf(tenant) == pdbDelete {
 		pdbCtx, pdbCancel := context.WithTimeout(context.Background(), 30*time.Second)
 		if err := c.deletePoolDisruptionBudgets(pdbCtx, tenant); err != nil {
 			klog.Infof("'%s/%s' Can't delete the pool disruption budgets: %v", tenant.Namespace, tenant.Name, err)
