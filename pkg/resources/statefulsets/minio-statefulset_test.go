@@ -20,6 +20,7 @@ import (
 	"reflect"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	miniov2 "github.com/minio/operator/pkg/apis/minio.min.io/v2"
@@ -100,5 +101,24 @@ func TestGetContainerArgs(t *testing.T) {
 				t.Errorf("GetContainerArgs() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// The sidecar's readiness probe starts at once and polls every second (fork note 21): an
+// initial delay was added to every pod of an all-pods restart under OrderedReady.
+func TestSidecarReadinessProbe(t *testing.T) {
+	t.Setenv(SidecarImageEnv, "example.com/operator-sidecar:test")
+	tenant := &miniov2.Tenant{Spec: miniov2.TenantSpec{Configuration: &corev1.LocalObjectReference{Name: "t-env-configuration"}}}
+	c := getSideCarContainer(tenant, &miniov2.Pool{Name: "pool-0"})
+	p := c.ReadinessProbe
+	if p == nil || p.HTTPGet == nil {
+		t.Fatalf("sidecar readiness probe = %+v, want an HTTP GET probe", p)
+	}
+	if p.HTTPGet.Path != "/ready" || p.HTTPGet.Port.IntVal != 4444 {
+		t.Errorf("probe target = %s:%d, want /ready:4444", p.HTTPGet.Path, p.HTTPGet.Port.IntVal)
+	}
+	if p.InitialDelaySeconds != 0 || p.PeriodSeconds != 1 || p.FailureThreshold != 1 {
+		t.Errorf("initialDelay/period/failureThreshold = %d/%d/%d, want 0/1/1",
+			p.InitialDelaySeconds, p.PeriodSeconds, p.FailureThreshold)
 	}
 }
