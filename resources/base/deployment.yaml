@@ -23,7 +23,7 @@ spec:
       serviceAccountName: minio-operator
       containers:
         - name: minio-operator
-          image: ghcr.io/aursu/minio/operator:v7.1.1-aursu.6
+          image: ghcr.io/aursu/minio/operator:v7.1.1-aursu.7
           imagePullPolicy: IfNotPresent
           args:
             - controller

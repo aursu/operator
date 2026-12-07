@@ -1,8 +1,8 @@
 apiVersion: v2
 description: A Helm chart for MinIO Operator
 name: tenant
-version: 7.1.1-aursu.6
-appVersion: v7.1.1-aursu.6
+version: 7.1.1-aursu.7
+appVersion: v7.1.1-aursu.7
 keywords:
   - storage
   - object-storage
