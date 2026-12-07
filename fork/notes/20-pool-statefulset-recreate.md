@@ -1,22 +1,49 @@
 # 20 - a pool's StatefulSet is re-created for podManagementPolicy, without a MinIO restart
 
-Date: 2026-12-06.
+Date: 2026-12-06, revised 2026-12-07 after a review of the first version
+(the re-create could leave a tenant of several pools on two pod templates for
+good, and found the pool's status by its index in the spec).
 
 ## What
 
-1. When a Tenant's `spec.podManagementPolicy` differs from its pool's
+1. When a Tenant's `spec.podManagementPolicy` differs from a pool's
    StatefulSet, the Operator deletes the StatefulSet with orphan propagation
    (`pkg/controller/pool-recreate.go`): the pods, their volumes and claims
    stay. The next sync creates the StatefulSet again from the Tenant (the
-   existing "Deploying pool" path) and it adopts the pods - same name,
-   selector and template, so the same revision and no restart. Event
+   existing "Deploying pool" path) and it adopts the pods. Event
    `PoolStatefulSetRecreated` on the Tenant. A StatefulSet the Tenant does
    not control is left alone.
-2. A missing StatefulSet of a pool whose status is already `PoolInitialized`
+2. **Only when the new StatefulSet is the old one with another policy**, so
+   that its pods are adopted with the same revision and nothing restarts:
+   - the update the sync has just sent left the StatefulSet's generation as
+     it was - its pod template is already the Tenant's. A pending template
+     change (a new image, a new sidecar) is applied by the normal update
+     first; the policy follows on the next sync;
+   - its replica count is the Tenant's (the create path would apply a changed
+     `servers`, which the update path only warns about);
+   - its pod template has no legacy `v1.min.io/zone` label (the update path
+     carries it over, the create path does not: a new revision).
+
+   Otherwise a Warning event `StatefulSetNotRecreated` says why, and the
+   StatefulSet keeps its policy.
+3. Every pool whose policy differs is deleted in the same sync; the sync then
+   stops before the PVC, user and bucket steps and requeues, and the next one
+   creates them all.
+4. A missing StatefulSet of a pool whose status is already `PoolInitialized`
    is a re-creation, not an expansion: the pool keeps `PoolInitialized`,
    `addingNewPool` stays false, no restart of the other pools. Event
-   `PoolRecreated`. This covers the Operator's own re-creation (1) and a
-   StatefulSet deleted by hand with `--cascade=orphan`.
+   `PoolRecreated`. This covers the Operator's own re-creation and a
+   StatefulSet deleted by hand with `--cascade=orphan`. **The status entry is
+   found by the StatefulSet's name** (`poolStatusOf`), not by the pool's index
+   in the spec: a pool added to the spec gets its entry appended at the end of
+   the status, wherever it is in the spec. The same lookup now gives `NewPool`
+   its pool status in the create, update and in-place update paths.
+5. KES: its StatefulSet takes the Tenant's policy too, and was updated with
+   the whole object, which the API refuses for a new policy - every sync
+   failed. The update now keeps the live policy, and a new one re-creates the
+   KES StatefulSet the same way (1, 2).
+6. After a successful in-place update the Operator writes every pool's whole
+   StatefulSet; it now keeps the live policy there as well.
 
 ## Why
 
@@ -74,17 +101,61 @@ pool before it.
 The servers of the other pools already have the re-created pool in their
 arguments - it was part of the cluster. Nothing needs a restart.
 
+### Why the re-create waits for the template
+
+The first version deleted the StatefulSet as soon as the policy differed, and
+the create path builds the new one from the Tenant as a whole. On a tenant of
+several pools with the policy and the image changed in one edit (what the
+upgrade guide does), that re-created pool-0 with the new image while pool-1
+still had the old one; every later sync then stopped at the check that all
+pools run the same image (`StatusInconsistentMinIOVersions`), before the loop
+that would have updated pool-1. Re-creating only a StatefulSet whose template
+already is the Tenant's makes the create path rebuild the same template: the
+pools stay on one image whatever order things happen in.
+
+"Already the Tenant's" is the generation, not a comparison of the specs:
+`poolSSMatchesSpec` compares the expected spec with the live one, which the
+API server has filled with defaults, so it practically never matches and the
+update path sends an update on every sync. An update that changes nothing
+leaves `metadata.generation` as it was; one that changes the spec raises it.
+
+### Why the status by name
+
+`tenant.Status.Pools[i]`, `i` the pool's index in the spec, is the pool's own
+entry only while the spec and the status list the pools in the same order.
+Spec `[A, B]` changed to `[A, C, B]`: the status becomes `[A, B, C]` (C
+appended), and the first version took B's `PoolInitialized` for C's - an
+expansion without the restart the other servers need to learn the new pool.
+
+## Alternatives
+
+- **Re-create from a copy of the live StatefulSet** (only the policy
+  changed): the delete with orphan propagation finishes asynchronously, so
+  the copy would have to be kept somewhere between two syncs; and a
+  StatefulSet deleted by hand still comes back through the create path.
+  Waiting until the live template is the Tenant's gives the same result with
+  the existing create path.
+- **Refuse the policy change while anything else is pending**, and ask for a
+  second edit: the generation check does that by itself, one sync later.
+
 ## Tests
 
-`pkg/controller/pool-recreate_test.go`: `TestPoolRecreated`;
-`TestRecreatePoolStatefulSet` with the client-go fake clientset - same policy:
-nothing; `OrderedReady` <-> `Parallel`: one delete with orphan propagation
-and the StatefulSet's UID as precondition, the event; not controlled by the
-Tenant: nothing; already being deleted: wait, no second delete; already gone:
-not an error.
-
-Not yet run on a cluster with a build of this branch (the measurements above
-are from `v7.1.1-aursu.6`, with the StatefulSet deleted by hand).
+- `pkg/controller/pool-recreate_test.go`: `TestPoolStatusOf` (a pool inserted
+  mid-list finds its own entry, not its neighbour's; the entry is written into
+  the tenant), `TestPoolRecreated`, `TestStatefulSetRecreateBlocker` (replica
+  count, zone label), `TestRecreateStatefulSetForPolicy` with the client-go
+  fake clientset - same policy: nothing; template just updated: wait; blocked:
+  a warning, no delete; settled: one delete with orphan propagation and the
+  StatefulSet's UID as precondition, the event; not controlled by the Tenant:
+  nothing; already being deleted: wait, no second delete; already gone: wait,
+  no event.
+- Kind, `testing/pool-recreate.sh` (CI job `test-pool-recreate`): a tenant of
+  two pools (the second added as an expansion); `Parallel` -> `OrderedReady`
+  alone: both StatefulSets re-created, the same pods with the same restart
+  counts, no MinIO restart by the Operator; then `OrderedReady` -> `Parallel`
+  together with a new pod annotation in one edit: both StatefulSets
+  `Parallel`, all 8 pods with the annotation, no image inconsistency, tenant
+  `Initialized`.
 
 ## Not covered
 
@@ -92,5 +163,8 @@ are from `v7.1.1-aursu.6`, with the StatefulSet deleted by hand).
   (`volumeClaimTemplates`, `serviceName`, `selector`): still copied over or
   ignored as before. Re-creating for `volumeClaimTemplates` would not resize
   existing claims and needs its own design.
-- `poolSSMatchesSpec` still compares fields the update does not apply; with
-  the policy handled, the remaining no-op updates are for those fields only.
+- `poolSSMatchesSpec` still compares fields the update does not apply, so
+  the update path still sends an update on every sync (a no-op for the API).
+- A pool inserted mid-list in the spec: MinIO's own handling of a pool order
+  that differs from the servers' arguments is not checked here; this note
+  only makes the Operator treat it as the expansion it is.

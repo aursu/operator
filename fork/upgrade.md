@@ -122,6 +122,8 @@ kubectl get tenants -A -o json | jq -r '.items[] |
   " readiness=\(.spec.readiness.httpGet.path // "-") liveness=\(.spec.liveness.httpGet.path // "-")" +
   " startup=\(.spec.startup.httpGet.path // "-")" +
   " podManagementPolicy=\(.spec.podManagementPolicy // "-")"'
+kubectl get statefulsets -A -l v1.min.io/tenant -o jsonpath=\
+'{range .items[*]}{.metadata.namespace}/{.metadata.name} {.spec.podManagementPolicy}{"\n"}{end}'
 ```
 
 - **A probe on `/minio/health/cluster`** (readiness or startup): a server that
@@ -137,10 +139,16 @@ kubectl get tenants -A -o json | jq -r '.items[] |
   an Operator with [note 20](notes/20-pool-statefulset-recreate.md) re-creates the
   StatefulSet itself, keeping the pods. `v7.1.1-aursu.6` ignores the change; there,
   delete the StatefulSet with `kubectl delete sts <name> --cascade=orphan` and the
-  Operator creates it again - but on a tenant of several pools, for every pool
-  after the first, `.6` treats that as an expansion and restarts all MinIO servers
-  (2.6 s on the test cluster, and the Operator holds the tenant in `Restarting
-  MinIO` for up to 5 minutes).
+  Operator creates it again (**without `--cascade=orphan` every pod of the pool is
+  deleted**) - but on a tenant of several pools, for every pool after the first,
+  `.6` treats that as an expansion and restarts all MinIO servers (2.6 s on the
+  test cluster, and the Operator holds the tenant in `Restarting MinIO` for up to
+  5 minutes).
+- **The Tenant's field and the StatefulSets' policy differ** (the second command):
+  a Tenant without `podManagementPolicy` means `Parallel`. An Operator with note 20
+  re-creates such StatefulSets on its first sync, with no change in Git - the pods
+  stay, but know it before you install it. Set the field in the Tenant to what you
+  want.
 
 ### 1.4 Images
 
@@ -223,7 +231,9 @@ For each tenant, in Git with Argo CD:
   Secret (1.2);
 - remove a readiness or startup probe on `/minio/health/cluster` (1.3);
 - `spec.podManagementPolicy: Parallel` if it is `OrderedReady` and the Operator you
-  install has [note 20](notes/20-pool-statefulset-recreate.md) (1.3);
+  install has [note 20](notes/20-pool-statefulset-recreate.md) (1.3). In the same
+  edit as the image: the Operator first updates the StatefulSets' pod template, then
+  re-creates them with the new policy on its next sync, before step 2.4;
 - set `spec.image` to the fork's MinIO, e.g.
   `ghcr.io/aursu/minio:RELEASE.2026-12-06T05-43-55Z.aursu.9`, and `spec.kes.image`
   to `quay.io/minio/kes:2025-03-12T09-35-18Z` if the tenant has KES.
@@ -276,15 +286,21 @@ What follows on the test cluster:
 
 ### 2.4 Restart all pods at once
 
-Once the Operator has updated the tenant's StatefulSets (`updateRevision` differs
-from `currentRevision`; the StatefulSet may already have replaced its first pod),
-delete all pods of the tenant at once:
+Once the Operator has updated the tenant's StatefulSets - every StatefulSet shows
+the new `podManagementPolicy` (2.2) and its `updateRevision` is not the
+`controller-revision-hash` of its pods (the StatefulSet may already have replaced
+its first pod) - delete all pods of the tenant at once:
 
 ```sh
 kubectl -n <ns> get sts -l v1.min.io/tenant=<tenant> \
-  -o jsonpath='{range .items[*]}{.metadata.name} {.status.currentRevision} {.status.updateRevision}{"\n"}{end}'
+  -o jsonpath='{range .items[*]}{.metadata.name} {.spec.podManagementPolicy} {.status.updateRevision}{"\n"}{end}'
+kubectl -n <ns> get pods -l v1.min.io/tenant=<tenant> -L controller-revision-hash
 kubectl -n <ns> delete pod -l v1.min.io/tenant=<tenant> --wait=false
 ```
+
+Compare the pods' revision with `updateRevision`, not `currentRevision` with
+`updateRevision`: a StatefulSet the Operator has just re-created for the policy
+(note 20) may show both as the new revision while its pods still run the old one.
 
 All servers then start together with the same binary and configuration and find
 each other at once. On the test cluster the tenant answered again 10 s after the

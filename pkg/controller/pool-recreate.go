@@ -16,25 +16,34 @@
 
 package controller
 
-// Re-creating a pool's StatefulSet (fork note 20).
+// Re-creating a StatefulSet for a new podManagementPolicy (fork note 20).
 //
-// `spec.podManagementPolicy` of a StatefulSet cannot change in place. The Tenant
-// has the field, but an update of the pool copies only the pod template and the
-// update strategy, so a changed policy was silently ignored. When it differs,
-// the StatefulSet is deleted with orphan propagation: the pods, their volumes
-// and their claims stay, the next sync creates the StatefulSet again from the
-// Tenant, and the new StatefulSet adopts the pods (same name, selector and
-// template: same revision, no restart).
+// `spec.podManagementPolicy` of a StatefulSet cannot change in place. When the
+// Tenant asks for another policy, the StatefulSet is deleted with orphan
+// propagation - its pods, their volumes and claims stay - and the next sync
+// creates it again from the Tenant; the new StatefulSet adopts the running pods.
 //
-// The sync that creates it must not treat the pool as new: for a new pool the
-// Operator restarts the servers of the pools before it so that they learn the
-// new pool. A pool whose status is already PoolInitialized is part of the
-// cluster, whatever happened to its StatefulSet (poolRecreated).
+// That is free of restarts only when the new StatefulSet is the old one with
+// another policy: same pod template (same revision, so the pods are not
+// replaced), same replica count. So a StatefulSet is deleted only when the sync
+// has just found its spec already as the Tenant wants it (the update it sent
+// did not change the object's generation), its replica count is the Tenant's,
+// and its pod template carries no label the create path would not set again.
+// A pending template change (a new image, a new sidecar) is applied first by
+// the normal update; the policy follows on the next sync. Every pool whose
+// policy differs is deleted in the same sync, so the pools of a tenant come
+// back together.
+//
+// The sync that creates the StatefulSet again must not treat the pool as new:
+// for a new pool the Operator restarts the servers of the pools before it so
+// that they learn the new pool. A pool whose status is already PoolInitialized
+// is part of the cluster, whatever happened to its StatefulSet (poolRecreated).
 
 import (
 	"context"
 	"fmt"
 
+	miniov1 "github.com/minio/operator/pkg/apis/minio.min.io/v1"
 	miniov2 "github.com/minio/operator/pkg/apis/minio.min.io/v2"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -45,29 +54,70 @@ import (
 	"k8s.io/klog/v2"
 )
 
-// poolRecreated reports whether a pool whose StatefulSet is missing was initialized
-// before: its StatefulSet was re-created, the pool is not an expansion.
-func poolRecreated(status miniov2.PoolStatus) bool {
-	return status.State == miniov2.PoolInitialized
+// poolStatusOf returns the status entry of the pool whose StatefulSet is
+// ssName. Entries are found by name, not by the pool's index in the spec: a pool
+// added to the spec gets its entry appended at the end of the status, whatever
+// its place in the spec. nil when there is none.
+func poolStatusOf(tenant *miniov2.Tenant, ssName string) *miniov2.PoolStatus {
+	for i := range tenant.Status.Pools {
+		if tenant.Status.Pools[i].SSName == ssName {
+			return &tenant.Status.Pools[i]
+		}
+	}
+	return nil
 }
 
-// recreatePoolStatefulSet deletes the pool's StatefulSet with orphan propagation
-// when its podManagementPolicy differs from the one the Tenant asks for. It
-// returns true while the StatefulSet is being re-created: the caller stops this
-// sync and requeues. A StatefulSet the Tenant does not control is left alone
-// (the sync reports it as not owned).
-func recreatePoolStatefulSet(ctx context.Context, kubeClient kubernetes.Interface, recorder record.EventRecorder,
-	tenant *miniov2.Tenant, existing, expected *appsv1.StatefulSet,
-) (bool, error) {
-	if existing.Spec.PodManagementPolicy == expected.Spec.PodManagementPolicy {
-		return false, nil
+// poolRecreated reports whether a pool whose StatefulSet is missing was
+// initialized before: its StatefulSet was re-created, the pool is not an
+// expansion.
+func poolRecreated(status *miniov2.PoolStatus) bool {
+	return status != nil && status.State == miniov2.PoolInitialized
+}
+
+// statefulSetRecreateBlocker says why a pool's StatefulSet cannot be re-created
+// without replacing its pods, or "" when it can. expected is what the create
+// path would make from the Tenant.
+func statefulSetRecreateBlocker(existing, expected *appsv1.StatefulSet) string {
+	if existing.Spec.Replicas == nil || expected.Spec.Replicas == nil || *existing.Spec.Replicas != *expected.Spec.Replicas {
+		return "its server count differs from the Tenant's"
 	}
-	if !metav1.IsControlledBy(existing, tenant) {
+	if _, ok := existing.Spec.Template.Labels[miniov1.ZoneLabel]; ok {
+		return fmt.Sprintf("its pods carry the legacy label %s, which a new StatefulSet would not (a new revision: every pod replaced)", miniov1.ZoneLabel)
+	}
+	return ""
+}
+
+// recreateStatefulSetForPolicy deletes existing with orphan propagation when its
+// podManagementPolicy differs from policy and nothing else would change with
+// it. specSettled: the update the sync has just sent left the spec as it was.
+// blocker: why the StatefulSet cannot be re-created without replacing its pods
+// ("" for none). It returns true while the StatefulSet is being re-created: the
+// caller skips the rest of this StatefulSet's sync and requeues. A StatefulSet
+// the Tenant does not control is left alone.
+func recreateStatefulSetForPolicy(ctx context.Context, kubeClient kubernetes.Interface, recorder record.EventRecorder,
+	tenant *miniov2.Tenant, existing *appsv1.StatefulSet, policy appsv1.PodManagementPolicyType, specSettled bool, blocker string,
+) (bool, error) {
+	if existing.Spec.PodManagementPolicy == policy || !metav1.IsControlledBy(existing, tenant) {
 		return false, nil
 	}
 	if existing.DeletionTimestamp != nil {
-		// already being deleted (orphaning the pods takes a moment)
+		// deleted by an earlier sync; the pods are being orphaned
 		return true, nil
+	}
+	if blocker != "" {
+		msg := fmt.Sprintf("StatefulSet %s keeps podManagementPolicy %s (the Tenant asks for %s): %s",
+			existing.Name, existing.Spec.PodManagementPolicy, policy, blocker)
+		klog.Warningf("'%s/%s': %s", tenant.Namespace, tenant.Name, msg)
+		if recorder != nil {
+			recorder.Event(tenant, corev1.EventTypeWarning, "StatefulSetNotRecreated", msg)
+		}
+		return false, nil
+	}
+	if !specSettled {
+		// the pod template has just changed: the next sync, when the update
+		// changes nothing, re-creates it
+		klog.V(2).Infof("'%s/%s': StatefulSet %s: podManagementPolicy %s after its update", tenant.Namespace, tenant.Name, existing.Name, policy)
+		return false, nil
 	}
 	orphan := metav1.DeletePropagationOrphan
 	uid := existing.UID
@@ -75,12 +125,15 @@ func recreatePoolStatefulSet(ctx context.Context, kubeClient kubernetes.Interfac
 		PropagationPolicy: &orphan,
 		Preconditions:     &metav1.Preconditions{UID: &uid},
 	})
-	if err != nil && !k8serrors.IsNotFound(err) {
-		return false, fmt.Errorf("re-creating StatefulSet %s/%s for podManagementPolicy %s: %w",
-			existing.Namespace, existing.Name, expected.Spec.PodManagementPolicy, err)
+	if k8serrors.IsNotFound(err) {
+		return true, nil
 	}
-	msg := fmt.Sprintf("StatefulSet %s re-created for podManagementPolicy %s (was %s); pods kept",
-		existing.Name, expected.Spec.PodManagementPolicy, existing.Spec.PodManagementPolicy)
+	if err != nil {
+		return false, fmt.Errorf("re-creating StatefulSet %s/%s for podManagementPolicy %s: %w",
+			existing.Namespace, existing.Name, policy, err)
+	}
+	msg := fmt.Sprintf("StatefulSet %s deleted to be re-created with podManagementPolicy %s (was %s); pods kept",
+		existing.Name, policy, existing.Spec.PodManagementPolicy)
 	klog.Infof("'%s/%s': %s", tenant.Namespace, tenant.Name, msg)
 	if recorder != nil {
 		recorder.Event(tenant, corev1.EventTypeNormal, "PoolStatefulSetRecreated", msg)

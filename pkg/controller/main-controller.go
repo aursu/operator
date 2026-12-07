@@ -979,7 +979,7 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 
 	// Check if we need to create any of the pools. It's important not to update the statefulsets
 	// in this loop because we need all the pools "as they are" for the hot-update below
-	for i, pool := range tenant.Spec.Pools {
+	for _, pool := range tenant.Spec.Pools {
 		// Get the StatefulSet with the name specified in Tenant.status.pools[i].SSName
 
 		// if this index is in the status of pools use it, else capture the desired name in the status and store it
@@ -1013,7 +1013,7 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 				Tenant:          tenant,
 				SkipEnvVars:     skipEnvVars,
 				Pool:            &pool,
-				PoolStatus:      &tenant.Status.Pools[i],
+				PoolStatus:      poolStatusOf(tenant, ssName),
 				ServiceName:     tenant.MinIOHLServiceName(),
 				HostsTemplate:   c.hostsTemplate,
 				OperatorVersion: c.operatorVersion,
@@ -1022,7 +1022,7 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 			if err != nil {
 				return WrapResult(Result{}, err)
 			}
-			if poolRecreated(tenant.Status.Pools[i]) {
+			if poolRecreated(poolStatusOf(tenant, ssName)) {
 				// The pool was initialized before: its StatefulSet was re-created (see
 				// recreatePoolStatefulSet, or deleted by hand with --cascade=orphan). The servers
 				// of the other pools already have this pool in their arguments, so this is not an
@@ -1032,7 +1032,7 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 			} else {
 				c.recorder.Event(tenant, corev1.EventTypeNormal, "PoolCreated", fmt.Sprintf("Tenant pool %s created", pool.Name))
 				// Report the pool is properly created
-				tenant.Status.Pools[i].State = miniov2.PoolCreated
+				poolStatusOf(tenant, ssName).State = miniov2.PoolCreated
 				// mark we are adding a new pool to the next block can act accordingly
 				addingNewPool = true
 				// push updates to status
@@ -1195,17 +1195,23 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 			return WrapResult(Result{}, err)
 		}
 
-		for i, pool := range tenant.Spec.Pools {
+		for _, pool := range tenant.Spec.Pools {
 			// Now proceed to make the yaml changes for the tenant statefulset.
+			ssName := tenant.PoolStatefulsetName(&pool)
 			ss := statefulsets.NewPool(&statefulsets.NewPoolArgs{
 				Tenant:          tenant,
 				SkipEnvVars:     skipEnvVars,
 				Pool:            &pool,
-				PoolStatus:      &tenant.Status.Pools[i],
+				PoolStatus:      poolStatusOf(tenant, ssName),
 				ServiceName:     tenant.MinIOHLServiceName(),
 				HostsTemplate:   c.hostsTemplate,
 				OperatorVersion: c.operatorVersion,
 			})
+			// podManagementPolicy cannot change in place: keep the live one, a new
+			// policy is applied by re-creating the StatefulSet (fork note 20)
+			if live, err := c.statefulSetLister.StatefulSets(tenant.Namespace).Get(ssName); err == nil {
+				ss.Spec.PodManagementPolicy = live.Spec.PodManagementPolicy
+			}
 			if _, err = c.kubeClientSet.AppsV1().StatefulSets(tenant.Namespace).Update(ctx, ss, uOpts); err != nil {
 				return WrapResult(Result{}, err)
 			}
@@ -1215,7 +1221,8 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 	}
 
 	// This loop will take care of updating the statefulset for each pool
-	for i, pool := range tenant.Spec.Pools {
+	recreating := false
+	for _, pool := range tenant.Spec.Pools {
 		// Get the StatefulSet with the name specified in Tenant.status.pools[i].SSName
 		// if this index is in the status of pools use it, else capture the desired name in the status and store it
 		ssName := tenant.PoolStatefulsetName(&pool)
@@ -1256,20 +1263,14 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 			Tenant:          tenant,
 			SkipEnvVars:     skipEnvVars,
 			Pool:            &pool,
-			PoolStatus:      &tenant.Status.Pools[i],
+			PoolStatus:      poolStatusOf(tenant, ssName),
 			ServiceName:     tenant.MinIOHLServiceName(),
 			HostsTemplate:   c.hostsTemplate,
 			OperatorVersion: c.operatorVersion,
 		})
-		// A change of a field the StatefulSet cannot take in place (podManagementPolicy): re-create
-		// the StatefulSet, the pods stay. The next sync creates it again from the Tenant.
-		recreating, err := recreatePoolStatefulSet(ctx, c.kubeClientSet, c.recorder, tenant, existingStatefulSet, expectedStatefulSet)
-		if err != nil {
-			return WrapResult(Result{}, err)
-		}
-		if recreating {
-			return WrapResult(Result{RequeueAfter: 2 * time.Second}, nil)
-		}
+		// the generation before the update below: unchanged after it means the spec was
+		// already as the Tenant wants it (fork note 20)
+		generationBefore := existingStatefulSet.Generation
 		// Verify if this pool matches the spec on the tenant (resources, affinity, sidecars, etc)
 		poolMatchesSS, err := poolSSMatchesSpec(expectedStatefulSet, existingStatefulSet)
 		if err != nil {
@@ -1313,6 +1314,19 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 			return WrapResult(Result{}, nil)
 		}
 
+		// A podManagementPolicy the StatefulSet cannot take in place: re-create it, the
+		// pods stay; the next sync creates it again from the Tenant (fork note 20).
+		poolRecreating, err := recreateStatefulSetForPolicy(ctx, c.kubeClientSet, c.recorder, tenant, existingStatefulSet,
+			expectedStatefulSet.Spec.PodManagementPolicy, existingStatefulSet.Generation == generationBefore,
+			statefulSetRecreateBlocker(existingStatefulSet, expectedStatefulSet))
+		if err != nil {
+			return WrapResult(Result{}, err)
+		}
+		if poolRecreating {
+			recreating = true
+			continue
+		}
+
 		// check if the system config has changed
 		// if changed, minio request the systemCfg must be the same to restart.
 		expectedSystemCfg, err := c.getSystemCfgFromStatefulSet(ctx, expectedStatefulSet)
@@ -1330,6 +1344,11 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 				return WrapResult(Result{}, err)
 			}
 		}
+	}
+
+	if recreating {
+		// the deleted StatefulSets are created again by the next sync
+		return WrapResult(Result{RequeueAfter: 2 * time.Second}, nil)
 	}
 
 	// Handle PVC expansion
