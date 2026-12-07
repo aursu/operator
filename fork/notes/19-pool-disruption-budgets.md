@@ -1,8 +1,8 @@
 # 19 - Pod disruption budgets for the tenant's pools
 
-Date: 2026-12-06, revised 2026-12-07 after a review of the first version
-(parity per pool, drive state, a second budget over the same pods, unhealthy
-pods, the `disabled` annotation on a tenant that does not answer).
+Date: 2026-12-06, revised 2026-12-07 after two reviews (drive state, a second
+budget over the same pods, unhealthy pods, the `disabled` annotation on a
+tenant that does not answer).
 
 ## Problem
 
@@ -35,46 +35,60 @@ at once: 6 drives of a set that can lose 4.
   `Disks` (`PoolIndex`, `SetIndex`, the server = the first label of the
   endpoint's host, i.e. the pod name). No assumption about how the server lays
   out sets.
-- **Parity per pool.** The server reports one parity for all pools
-  (`StandardSCParity`; `StandardSCParities` is never sent) - pool 0's default
-  when no storage class is configured - and `StandardSCData[i]` = set size − that
-  parity. A pool really writes with at most half its set
-  (`cmd/erasure-object.go` of the server), so per pool: parity = min(reported,
-  set size / 2), data = set size − parity. With no storage class configured that
-  is exactly each set size's default.
+- **Parity per pool.** The server applies one parity to all pools - the
+  configured one, or the default for pool 0's set size - and refuses to start
+  when it is more than half of a pool's set (`cmd/erasure-server-pool.go`,
+  `ValidateParity`). It reports that parity once (`StandardSCParity`;
+  `StandardSCParities` is never sent) and `StandardSCData[i]` = set size − that
+  parity. Per pool: the set size from `DrivesPerSet`, data = set size − parity;
+  the parity is capped at half the set only as a guard against a report that
+  breaks the server's rule.
 - **Servers a pool can lose** = (parity − unavailable drives) / drives per
   server in a set (integer division); one drive less when data equals parity,
   where a write needs `data + 1` drives. **Unavailable drives** = the largest
-  number, over the pool's sets, of drives that are not `ok` or are healing on
-  servers whose pod is Ready: Kubernetes counts pods, not drives, and cannot see
-  them. Drives of a pod that is not Ready are not counted: Kubernetes already
-  counts that pod as unavailable.
+  number, over the pool's sets, of drives that are not `ok` or are healing,
+  whatever the state of their server's pod. Kubernetes counts pods, not drives.
+  A server that is down is counted twice - by Kubernetes as a pod that is not
+  Ready, here by its drives - which only makes the budget stricter while it is
+  down (one server at a time stays one server at a time). Counting its drives
+  is what keeps the budget down when its pod is Ready again but its drives are
+  not back yet: a Ready pod means the MinIO process listens
+  ([note 21](21-sidecar-readiness-no-delay.md)), and Kubernetes would allow the
+  next eviction at once.
 - **Budget** per pool: `maxUnavailable` = the smaller of that number and the
   wanted value, at most `servers − 1`. Wanted is **1 by default** (one server
   per pool at a time), or the Tenant annotation
   `v1.min.io/pdb-max-unavailable: "<n>"`, capped by the layout. **When drives
   are already unavailable the budget shrinks, down to 0**: no eviction from the
-  pool until they are back. `unhealthyPodEvictionPolicy: AlwaysAllow`: a pod
-  that is not Ready may always be evicted.
+  pool until they are back. `unhealthyPodEvictionPolicy` is left to Kubernetes'
+  default: a pod that is not Ready may be evicted only while the pool is within
+  its budget. `AlwaysAllow` would let a drain evict a serving pod in the second
+  its readiness probe fails (period 1 s, one failure, a 500 ms check), whatever
+  the budget.
 - **Name and selector as upstream v6** (`<tenant>-<pool>`, labels
   `v1.min.io/tenant`, `v1.min.io/pool`), owner the Tenant: the budgets v6 left
   behind are taken over; their `minAvailable` is replaced by `maxUnavailable`.
 - **A budget the tenant does not own** whose selector matches one of a pool's
-  pods (any name): the Operator keeps no budget of its own for that pool, and
-  deletes one it had. Two budgets over one pod make every eviction of it fail.
+  pods (any name; an empty selector matches every pod of the namespace): the
+  Operator keeps no budget of its own for that pool, and deletes one it had.
+  Two budgets over one pod make every eviction of it fail.
 - A pool whose layout cannot lose one server even with all drives fine (e.g.
   one server with all drives of a set) gets **no** budget and a warning: a
   budget of 0 for good would block every drain of those nodes.
 - The budget of a pool no longer in the spec is deleted. Nothing changes while
-  the reported layout is not the spec's: a different number of pools, a pool
-  whose servers are not the pods of its StatefulSet, or a different number of
-  servers (a pool being added, decommissioned or replaced).
+  the reported layout is not the spec's: a different number of pools or of a
+  pool's servers, or a pool whose servers are not the pods of its StatefulSet
+  (`<statefulset>-<ordinal>`; not checked with a hosts template, whose names
+  are not pod names) - a pool being added, decommissioned or replaced.
 - `v1.min.io/pdb: disabled` deletes the tenant's budgets **before** the health
   check calls the tenant, so it works on a tenant that does not answer - the way
   out of a drain a budget blocks.
 - Warnings (no budget, a foreign budget, capped, shrunk, a mismatch, a bad
   annotation) are logged when they change, not on every health check (every
-  second while the tenant is not green).
+  second while the tenant is not green). A budget that is already right is not
+  written again; one list of the namespace's budgets per health check serves
+  the foreign check, the update and the deletions, and the pods come from the
+  health check's own list.
 - RBAC: the Operator's ClusterRole kept the `policy/poddisruptionbudgets`
   rights after #2338; it lists pods already.
 
@@ -116,12 +130,17 @@ retries). Deleting pods (`kubectl delete pod`, the Operator's own restarts,
 
 - A failed drive on a green tenant is seen at the next health check, up to 5
   minutes later; an eviction in that time is sized without it.
-- A pod that comes back after an eviction counts as healthy when MinIO
-  listens, before its drives are back in their sets; if they are still offline
-  at the next health check (every second while the tenant is not green), the
-  budget shrinks. Objects written while a server was away are healed by MinIO
-  in the background; with the availability-optimized storage class (the
-  default) they were written with a higher parity.
+- **A budget of 0 also blocks the drain of the node that holds the failed
+  drive**, although evicting that server would be safe (its drives include the
+  failed one). With local volumes the drive comes back only after that node is
+  serviced. The way out: `kubectl drain --disable-eviction` (deletes the pods,
+  not subject to budgets), deleting that pod by hand, or
+  `v1.min.io/pdb: disabled` for the time of the work.
+- A pod that is not Ready blocks its own eviction while the pool is out of
+  budget (Kubernetes' default policy, above); the same ways out apply.
+- Objects written while a server was away are healed by MinIO in the
+  background; with the availability-optimized storage class (the default) they
+  were written with a higher parity.
 - Objects of the reduced-redundancy storage class, or written before a higher
   standard parity was set, have less parity than the budget assumes and are
   not protected by it. The annotation cannot go below 1 server.
@@ -132,27 +151,29 @@ retries). Deleting pods (`kubectl delete pod`, the Operator's own restarts,
   parity → 2), 5 × 2 (EC:4 → 2), 7 × 2 (EC:4 → 2), 4 × 8 in sets of 16 (→ 1),
   16 × 4 (→ 4), single server and EC:1 (→ 0); with unavailable drives (7 × 2
   with 2 offline → 1, with 3 → 0; 4 × 8 with 1 → 0).
-- `TestPoolParity`, `TestEndpointServer`, `TestLayoutMismatch` (pool count,
-  server count, a pool replaced by another).
+- `TestPoolParity`, `TestEndpointServer`, `TestIsPodOf`, `TestLayoutMismatch`
+  (pool count, server count, a pool replaced by another, a pool name that is a
+  prefix of another's, a hosts template).
 - `TestPoolLayouts`: drives laid out and the backend reported as the server
-  does (one parity, `DrivesPerSet`); a pool of sets of 6 after one of sets of
-  16 gets EC:3, not pool 0's EC:4; offline and healing drives counted on Ready
-  pods only; a drive in an unknown pool and a pool without drives are errors.
+  does (one parity, `DrivesPerSet`); a pool of sets of 8 after one of sets of
+  16 (EC:4, data = parity there); offline and healing drives, the most of one
+  set; a drive in an unknown pool and a pool without drives are errors.
 - `TestWantedPDBMaxUnavailable`: default, `disabled`, a number, invalid values.
 - `TestSyncPoolDisruptionBudgets` (controller-runtime fake client): a v6 budget
   taken over and the missing one created; the annotation capped by the layout;
   a foreign budget of the same name untouched; a foreign budget of another name
-  over the pods: no budget of the tenant's; the budget of a removed pool
-  deleted; spec and layout disagreeing change nothing; `disabled` deletes only
-  the tenant's budgets; a pool that cannot lose a server gets none;
-  `AlwaysAllow`; a second sync writes nothing; drives offline on Ready pods
-  shrink the budget to 1, then 0, and it grows back; drives of a pod that is not
-  Ready are not counted twice; two pools of different set sizes with one
-  reported parity.
+  over the pods, and one with an empty selector: no budget of the tenant's; the
+  budget of a removed pool deleted; spec and layout disagreeing change nothing;
+  `disabled`: the sync leaves the budgets, the health check's delete takes only
+  the tenant's; a pool that cannot lose a server gets none; an `AlwaysAllow`
+  left behind is removed; a second sync writes nothing; offline drives shrink
+  the budget to 1, then 0, and it grows back; a server whose drives are not back
+  keeps the budget at 0 whatever its pod; two pools of different set sizes with
+  one reported parity.
 - Kind (`testing/deploy-tenant.sh`, `check_pool_disruption_budgets`): the
-  tenant's budget `myminio-pool-0` is `maxUnavailable: 1`,
-  `unhealthyPodEvictionPolicy: AlwaysAllow`, owned by the Tenant; patched back
-  to a v6 budget (`minAvailable: 3`), it is taken over again on a real API
-  server.
+  tenant's budget `myminio-pool-0` is `maxUnavailable: 1`, owned by the Tenant;
+  patched back to a v6 budget (`minAvailable: 3`), it is taken over again on a
+  real API server; an eviction (dry run) is allowed with all pods Ready and
+  refused while one is not.
 - `gofmt`, `go build ./...`, `go vet ./pkg/...`, `go test ./pkg/...` (Go
   1.27.4, build server).

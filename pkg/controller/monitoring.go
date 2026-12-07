@@ -227,7 +227,7 @@ func (c *Controller) updateHealthStatusForTenant(tenant *miniov2.Tenant) (*minio
 	// (fork note 19)
 	if _, enabled := wantedPDBMaxUnavailable(tenant); !enabled {
 		pdbCtx, pdbCancel := context.WithTimeout(context.Background(), 30*time.Second)
-		if err := c.deletePoolDisruptionBudgets(pdbCtx, tenant, nil); err != nil {
+		if err := c.deletePoolDisruptionBudgets(pdbCtx, tenant); err != nil {
 			klog.Infof("'%s/%s' Can't delete the pool disruption budgets: %v", tenant.Namespace, tenant.Name, err)
 		}
 		pdbCancel()
@@ -337,7 +337,7 @@ func (c *Controller) updateHealthStatusForTenant(tenant *miniov2.Tenant) (*minio
 	// the pools' disruption budgets follow the erasure layout just reported
 	// (fork note 19); a failure here does not stop the health check
 	pdbCtx, pdbCancel := context.WithTimeout(context.Background(), 30*time.Second)
-	if err := c.syncPoolDisruptionBudgets(pdbCtx, tenant, storageInfo); err != nil {
+	if err := c.syncPoolDisruptionBudgets(pdbCtx, tenant, storageInfo, tenantPods.Items); err != nil {
 		klog.Infof("'%s/%s' Can't sync the pool disruption budgets: %v", tenant.Namespace, tenant.Name, err)
 	}
 	pdbCancel()

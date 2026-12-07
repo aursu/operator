@@ -100,7 +100,7 @@ func TestPoolLayouts(t *testing.T) {
 		{4, 8, 16, 4}, // two sets, each with 4 drives of every server
 		{16, 1, 16, 4},
 	})
-	got, err := poolLayouts(info, nil)
+	got, err := poolLayouts(info)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,45 +120,44 @@ func TestPoolLayouts(t *testing.T) {
 		}
 	}
 
-	// the server's single parity is pool 0's: a pool of smaller sets really
-	// writes with at most half its set
-	mixed := storageInfoFor([]struct{ servers, drives, setSize, parity int }{{4, 4, 16, 4}, {6, 1, 6, 3}})
-	got, err = poolLayouts(mixed, nil)
+	// one parity for all pools (pool 0's); the data drives per pool from its set
+	mixed := storageInfoFor([]struct{ servers, drives, setSize, parity int }{{4, 4, 16, 4}, {4, 2, 8, 4}})
+	got, err = poolLayouts(mixed)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got[1].Data != 3 || got[1].Parity != 3 {
-		t.Errorf("6 x 1 after a pool with sets of 16: data %d parity %d, want 3 and 3", got[1].Data, got[1].Parity)
+	if got[1].Data != 4 || got[1].Parity != 4 {
+		t.Errorf("4 x 2 in sets of 8 after a pool with sets of 16: data %d parity %d, want 4 and 4", got[1].Data, got[1].Parity)
 	}
-	if n := serversPoolCanLose(got[1]); n != 2 {
-		t.Errorf("6 x 1, EC:3: can lose %d servers, want 2", n)
+	if n := serversPoolCanLose(got[1]); n != 1 {
+		t.Errorf("4 x 2, EC:4 (data = parity): can lose %d servers, want 1", n)
 	}
 
-	// drives offline or healing count where the server's pod is healthy only
+	// drives offline or healing: the most of one set
 	degraded := storageInfoFor([]struct{ servers, drives, setSize, parity int }{{7, 2, 14, 4}})
 	degraded.Disks[0].State = madmin.DriveStateOffline // t-pool-0-0
 	degraded.Disks[1].Healing = true                   // t-pool-0-1
-	degraded.Disks[2].State = madmin.DriveStateOffline // t-pool-0-2, pod not Ready
-	got, err = poolLayouts(degraded, func(server string) bool { return server != "t-pool-0-2" })
+	degraded.Disks[2].State = madmin.DriveStateOffline // t-pool-0-2
+	got, err = poolLayouts(degraded)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got[0].Unavailable != 2 {
-		t.Errorf("unavailable %d, want 2 (offline + healing on Ready pods)", got[0].Unavailable)
+	if got[0].Unavailable != 3 {
+		t.Errorf("unavailable %d, want 3", got[0].Unavailable)
 	}
 
-	if _, err := poolLayouts(madmin.StorageInfo{}, nil); err == nil {
+	if _, err := poolLayouts(madmin.StorageInfo{}); err == nil {
 		t.Error("no layout: want an error")
 	}
 	bad := storageInfoFor([]struct{ servers, drives, setSize, parity int }{{4, 1, 4, 2}})
 	bad.Disks[0].PoolIndex = 3
-	if _, err := poolLayouts(bad, nil); err == nil {
+	if _, err := poolLayouts(bad); err == nil {
 		t.Error("drive in an unknown pool: want an error")
 	}
 	empty := storageInfoFor([]struct{ servers, drives, setSize, parity int }{{4, 1, 4, 2}})
 	empty.Backend.StandardSCData = append(empty.Backend.StandardSCData, 2)
 	empty.Backend.DrivesPerSet = append(empty.Backend.DrivesPerSet, 4)
-	if _, err := poolLayouts(empty, nil); err == nil {
+	if _, err := poolLayouts(empty); err == nil {
 		t.Error("pool without drives: want an error")
 	}
 }
@@ -167,7 +166,7 @@ func TestPoolParity(t *testing.T) {
 	for _, tt := range []struct{ set, reported, data, parity int }{
 		{16, 4, 12, 4},
 		{14, 4, 10, 4},
-		{6, 4, 3, 3}, // pool 0 has sets of >= 8, this pool's default is 3
+		{6, 4, 3, 3}, // a report the server would not start with: capped
 		{4, 4, 2, 2},
 		{2, 1, 1, 1},
 	} {
@@ -192,24 +191,52 @@ func TestEndpointServer(t *testing.T) {
 
 func TestLayoutMismatch(t *testing.T) {
 	info := storageInfoFor([]struct{ servers, drives, setSize, parity int }{{7, 2, 14, 4}, {7, 2, 14, 4}})
-	layouts, err := poolLayouts(info, nil)
+	layouts, err := poolLayouts(info)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if msg := layoutMismatch(pdbTestTenant(nil, 7, 7), layouts); msg != "" {
+	if msg := layoutMismatch(pdbTestTenant(nil, 7, 7), layouts, true); msg != "" {
 		t.Errorf("matching layout: %s", msg)
 	}
-	if msg := layoutMismatch(pdbTestTenant(nil, 7), layouts); msg == "" {
+	if msg := layoutMismatch(pdbTestTenant(nil, 7), layouts, true); msg == "" {
 		t.Error("one pool in the spec, two reported: want a mismatch")
 	}
-	if msg := layoutMismatch(pdbTestTenant(nil, 7, 8), layouts); msg == "" {
+	if msg := layoutMismatch(pdbTestTenant(nil, 7, 8), layouts, true); msg == "" {
 		t.Error("8 servers in the spec, 7 reported: want a mismatch")
 	}
 	// pool-1 replaced by pool-2 in the spec while the servers run the old arguments
 	swapped := pdbTestTenant(nil, 7, 7)
 	swapped.Spec.Pools[1].Name = "pool-2"
-	if msg := layoutMismatch(swapped, layouts); msg == "" {
+	if msg := layoutMismatch(swapped, layouts, true); msg == "" {
 		t.Error("the second pool's servers are pool-1's, the spec names pool-2: want a mismatch")
+	}
+	// pool-1 replaced by pool-1-b: its servers t-pool-1-<n> are not pods of t-pool-1-b
+	longer := pdbTestTenant(nil, 7, 7)
+	longer.Spec.Pools[0].Name = "pool"
+	if msg := layoutMismatch(longer, layouts, true); msg == "" {
+		t.Error("servers t-pool-0-<n> taken for pods of t-pool: want a mismatch")
+	}
+	// a hosts template: server names are not pod names, only the counts are checked
+	if msg := layoutMismatch(swapped, layouts, false); msg != "" {
+		t.Errorf("hosts template: %s", msg)
+	}
+}
+
+func TestIsPodOf(t *testing.T) {
+	for _, tt := range []struct {
+		name, ss string
+		want     bool
+	}{
+		{"t-pool-0-3", "t-pool-0", true},
+		{"t-pool-0-12", "t-pool-0", true},
+		{"t-pool-0-b-3", "t-pool-0", false},
+		{"t-pool-0-", "t-pool-0", false},
+		{"t-pool-03", "t-pool-0", false},
+		{"t-pool-0-3", "t-pool", false},
+	} {
+		if got := isPodOf(tt.name, tt.ss); got != tt.want {
+			t.Errorf("isPodOf(%q, %q) = %v, want %v", tt.name, tt.ss, got, tt.want)
+		}
 	}
 }
 
@@ -304,7 +331,7 @@ func TestSyncPoolDisruptionBudgets(t *testing.T) {
 	t.Run("takes over the v6 budget and creates the missing one", func(t *testing.T) {
 		tenant := pdbTestTenant(nil, 7, 7)
 		c, cli := pdbTestController(t, v6PDB(tenant, "pool-0", true))
-		if err := c.syncPoolDisruptionBudgets(ctx, tenant, twoPools); err != nil {
+		if err := c.syncPoolDisruptionBudgets(ctx, tenant, twoPools, nil); err != nil {
 			t.Fatal(err)
 		}
 		for _, name := range []string{"t-pool-0", "t-pool-1"} {
@@ -327,7 +354,7 @@ func TestSyncPoolDisruptionBudgets(t *testing.T) {
 	t.Run("the annotation asks for more, the layout caps it", func(t *testing.T) {
 		tenant := pdbTestTenant(map[string]string{PDBMaxUnavailableAnnotation: "5"}, 7)
 		c, cli := pdbTestController(t)
-		if err := c.syncPoolDisruptionBudgets(ctx, tenant, onePool); err != nil {
+		if err := c.syncPoolDisruptionBudgets(ctx, tenant, onePool, nil); err != nil {
 			t.Fatal(err)
 		}
 		if got := getPDB(t, cli, "t-pool-0").Spec.MaxUnavailable.IntValue(); got != 2 {
@@ -338,7 +365,7 @@ func TestSyncPoolDisruptionBudgets(t *testing.T) {
 	t.Run("a budget the tenant does not own is left alone", func(t *testing.T) {
 		tenant := pdbTestTenant(nil, 7)
 		c, cli := pdbTestController(t, v6PDB(tenant, "pool-0", false))
-		if err := c.syncPoolDisruptionBudgets(ctx, tenant, onePool); err != nil {
+		if err := c.syncPoolDisruptionBudgets(ctx, tenant, onePool, nil); err != nil {
 			t.Fatal(err)
 		}
 		pdb := getPDB(t, cli, "t-pool-0")
@@ -350,7 +377,7 @@ func TestSyncPoolDisruptionBudgets(t *testing.T) {
 	t.Run("the budget of a pool no longer in the spec is deleted", func(t *testing.T) {
 		tenant := pdbTestTenant(nil, 7)
 		c, cli := pdbTestController(t, v6PDB(tenant, "pool-0", true), v6PDB(tenant, "pool-1", true))
-		if err := c.syncPoolDisruptionBudgets(ctx, tenant, onePool); err != nil {
+		if err := c.syncPoolDisruptionBudgets(ctx, tenant, onePool, nil); err != nil {
 			t.Fatal(err)
 		}
 		if getPDB(t, cli, "t-pool-1") != nil {
@@ -364,7 +391,7 @@ func TestSyncPoolDisruptionBudgets(t *testing.T) {
 	t.Run("spec and layout disagree: nothing changes", func(t *testing.T) {
 		tenant := pdbTestTenant(nil, 7)
 		c, cli := pdbTestController(t, v6PDB(tenant, "pool-0", true))
-		if err := c.syncPoolDisruptionBudgets(ctx, tenant, twoPools); err != nil {
+		if err := c.syncPoolDisruptionBudgets(ctx, tenant, twoPools, nil); err != nil {
 			t.Fatal(err)
 		}
 		if getPDB(t, cli, "t-pool-0").Spec.MinAvailable == nil {
@@ -372,11 +399,17 @@ func TestSyncPoolDisruptionBudgets(t *testing.T) {
 		}
 	})
 
-	t.Run("disabled: the tenant's budgets go, others stay", func(t *testing.T) {
+	t.Run("disabled: the sync leaves them, the delete takes the tenant's, others stay", func(t *testing.T) {
 		tenant := pdbTestTenant(map[string]string{PDBAnnotation: "disabled"}, 7, 7)
 		other := v6PDB(tenant, "pool-1", false)
 		c, cli := pdbTestController(t, v6PDB(tenant, "pool-0", true), other)
-		if err := c.syncPoolDisruptionBudgets(ctx, tenant, twoPools); err != nil {
+		if err := c.syncPoolDisruptionBudgets(ctx, tenant, twoPools, nil); err != nil {
+			t.Fatal(err)
+		}
+		if getPDB(t, cli, "t-pool-0").Spec.MinAvailable == nil {
+			t.Error("disabled: the sync changed a budget")
+		}
+		if err := c.deletePoolDisruptionBudgets(ctx, tenant); err != nil {
 			t.Fatal(err)
 		}
 		if getPDB(t, cli, "t-pool-0") != nil {
@@ -391,7 +424,7 @@ func TestSyncPoolDisruptionBudgets(t *testing.T) {
 		tenant := pdbTestTenant(nil, 4)
 		c, cli := pdbTestController(t, v6PDB(tenant, "pool-0", true))
 		info := storageInfoFor([]struct{ servers, drives, setSize, parity int }{{4, 4, 16, 2}})
-		if err := c.syncPoolDisruptionBudgets(ctx, tenant, info); err != nil {
+		if err := c.syncPoolDisruptionBudgets(ctx, tenant, info, nil); err != nil {
 			t.Fatal(err)
 		}
 		if getPDB(t, cli, "t-pool-0") != nil {
@@ -399,26 +432,28 @@ func TestSyncPoolDisruptionBudgets(t *testing.T) {
 		}
 	})
 
-	t.Run("unhealthy pods may always be evicted", func(t *testing.T) {
+	t.Run("unhealthy pods: Kubernetes' default, also over an AlwaysAllow left behind", func(t *testing.T) {
 		tenant := pdbTestTenant(nil, 7)
-		c, cli := pdbTestController(t)
-		if err := c.syncPoolDisruptionBudgets(ctx, tenant, onePool); err != nil {
+		old := v6PDB(tenant, "pool-0", true)
+		always := policyv1.AlwaysAllow
+		old.Spec.UnhealthyPodEvictionPolicy = &always
+		c, cli := pdbTestController(t, old)
+		if err := c.syncPoolDisruptionBudgets(ctx, tenant, onePool, nil); err != nil {
 			t.Fatal(err)
 		}
-		p := getPDB(t, cli, "t-pool-0").Spec.UnhealthyPodEvictionPolicy
-		if p == nil || *p != policyv1.AlwaysAllow {
-			t.Errorf("unhealthyPodEvictionPolicy %v, want AlwaysAllow", p)
+		if p := getPDB(t, cli, "t-pool-0").Spec.UnhealthyPodEvictionPolicy; p != nil {
+			t.Errorf("unhealthyPodEvictionPolicy %v, want none (IfHealthyBudget)", *p)
 		}
 	})
 
 	t.Run("a second sync changes nothing", func(t *testing.T) {
 		tenant := pdbTestTenant(nil, 7)
 		c, cli := pdbTestController(t)
-		if err := c.syncPoolDisruptionBudgets(ctx, tenant, onePool); err != nil {
+		if err := c.syncPoolDisruptionBudgets(ctx, tenant, onePool, nil); err != nil {
 			t.Fatal(err)
 		}
 		rv := getPDB(t, cli, "t-pool-0").ResourceVersion
-		if err := c.syncPoolDisruptionBudgets(ctx, tenant, onePool); err != nil {
+		if err := c.syncPoolDisruptionBudgets(ctx, tenant, onePool, nil); err != nil {
 			t.Fatal(err)
 		}
 		if got := getPDB(t, cli, "t-pool-0").ResourceVersion; got != rv {
@@ -428,18 +463,18 @@ func TestSyncPoolDisruptionBudgets(t *testing.T) {
 
 	t.Run("drives offline on Ready pods shrink the budget, down to 0", func(t *testing.T) {
 		tenant := pdbTestTenant(map[string]string{PDBMaxUnavailableAnnotation: "2"}, 7)
-		c, cli := pdbTestController(t, pdbTestPods(tenant, "pool-0", 7)...)
+		c, cli := pdbTestController(t)
 		info := storageInfoFor([]struct{ servers, drives, setSize, parity int }{{7, 2, 14, 4}})
 		info.Disks[0].State = madmin.DriveStateOffline // t-pool-0-0
 		info.Disks[1].State = madmin.DriveStateOffline // t-pool-0-1
-		if err := c.syncPoolDisruptionBudgets(ctx, tenant, info); err != nil {
+		if err := c.syncPoolDisruptionBudgets(ctx, tenant, info, nil); err != nil {
 			t.Fatal(err)
 		}
 		if got := getPDB(t, cli, "t-pool-0").Spec.MaxUnavailable.IntValue(); got != 1 {
 			t.Errorf("2 of 4 parity drives offline: maxUnavailable %d, want 1", got)
 		}
 		info.Disks[2].Healing = true // t-pool-0-2
-		if err := c.syncPoolDisruptionBudgets(ctx, tenant, info); err != nil {
+		if err := c.syncPoolDisruptionBudgets(ctx, tenant, info, nil); err != nil {
 			t.Fatal(err)
 		}
 		if got := getPDB(t, cli, "t-pool-0").Spec.MaxUnavailable.IntValue(); got != 0 {
@@ -448,7 +483,7 @@ func TestSyncPoolDisruptionBudgets(t *testing.T) {
 		for i := range info.Disks {
 			info.Disks[i].State, info.Disks[i].Healing = madmin.DriveStateOk, false
 		}
-		if err := c.syncPoolDisruptionBudgets(ctx, tenant, info); err != nil {
+		if err := c.syncPoolDisruptionBudgets(ctx, tenant, info, nil); err != nil {
 			t.Fatal(err)
 		}
 		if got := getPDB(t, cli, "t-pool-0").Spec.MaxUnavailable.IntValue(); got != 2 {
@@ -456,21 +491,28 @@ func TestSyncPoolDisruptionBudgets(t *testing.T) {
 		}
 	})
 
-	t.Run("drives of a pod that is not Ready are counted by Kubernetes, not again", func(t *testing.T) {
-		tenant := pdbTestTenant(nil, 7)
-		pods := pdbTestPods(tenant, "pool-0", 7, "t-pool-0-0")
-		c, cli := pdbTestController(t, pods...)
-		info := storageInfoFor([]struct{ servers, drives, setSize, parity int }{{7, 2, 14, 4}})
+	t.Run("a server whose drives are not back keeps the budget down, Ready or not", func(t *testing.T) {
+		// 4 servers x 8 drives in sets of 16, EC:4: one server is the whole parity
+		tenant := pdbTestTenant(nil, 4)
+		c, cli := pdbTestController(t)
+		info := storageInfoFor([]struct{ servers, drives, setSize, parity int }{{4, 8, 16, 4}})
+		if err := c.syncPoolDisruptionBudgets(ctx, tenant, info, nil); err != nil {
+			t.Fatal(err)
+		}
+		if got := getPDB(t, cli, "t-pool-0").Spec.MaxUnavailable.IntValue(); got != 1 {
+			t.Fatalf("all drives fine: maxUnavailable %d, want 1", got)
+		}
+		// t-pool-0-0 evicted, then Ready again before its peers see its drives
 		for i := range info.Disks {
 			if endpointServer(info.Disks[i].Endpoint) == "t-pool-0-0" {
 				info.Disks[i].State = madmin.DriveStateOffline
 			}
 		}
-		if err := c.syncPoolDisruptionBudgets(ctx, tenant, info); err != nil {
+		if err := c.syncPoolDisruptionBudgets(ctx, tenant, info, nil); err != nil {
 			t.Fatal(err)
 		}
-		if got := getPDB(t, cli, "t-pool-0").Spec.MaxUnavailable.IntValue(); got != 1 {
-			t.Errorf("maxUnavailable %d, want 1 (the evicted server is already one of the unavailable pods)", got)
+		if got := getPDB(t, cli, "t-pool-0").Spec.MaxUnavailable.IntValue(); got != 0 {
+			t.Errorf("a server's drives offline: maxUnavailable %d, want 0 until they are back", got)
 		}
 	})
 
@@ -483,10 +525,9 @@ func TestSyncPoolDisruptionBudgets(t *testing.T) {
 				Selector: &metav1.LabelSelector{MatchLabels: map[string]string{miniov2.TenantLabel: "t"}},
 			},
 		}
-		objs := append(pdbTestPods(tenant, "pool-0", 7), pdbTestPods(tenant, "pool-1", 7)...)
-		objs = append(objs, own, foreign)
-		c, cli := pdbTestController(t, objs...)
-		if err := c.syncPoolDisruptionBudgets(ctx, tenant, twoPools); err != nil {
+		pods := append(pdbTestPods(tenant, "pool-0", 7), pdbTestPods(tenant, "pool-1", 7)...)
+		c, cli := pdbTestController(t, own, foreign)
+		if err := c.syncPoolDisruptionBudgets(ctx, tenant, twoPools, pods); err != nil {
 			t.Fatal(err)
 		}
 		if getPDB(t, cli, "t-pool-0") != nil || getPDB(t, cli, "t-pool-1") != nil {
@@ -497,22 +538,37 @@ func TestSyncPoolDisruptionBudgets(t *testing.T) {
 		}
 	})
 
-	t.Run("pools of different sets, one parity reported", func(t *testing.T) {
-		tenant := pdbTestTenant(map[string]string{PDBMaxUnavailableAnnotation: "4"}, 4, 6)
-		c, cli := pdbTestController(t)
-		info := storageInfoFor([]struct{ servers, drives, setSize, parity int }{{4, 4, 16, 4}, {6, 1, 6, 3}})
-		if err := c.syncPoolDisruptionBudgets(ctx, tenant, info); err != nil {
+	t.Run("another budget with an empty selector (every pod of the namespace)", func(t *testing.T) {
+		tenant := pdbTestTenant(nil, 7)
+		all := &policyv1.PodDisruptionBudget{
+			ObjectMeta: metav1.ObjectMeta{Name: "everything", Namespace: "ns"},
+			Spec:       policyv1.PodDisruptionBudgetSpec{Selector: &metav1.LabelSelector{}},
+		}
+		c, cli := pdbTestController(t, all)
+		if err := c.syncPoolDisruptionBudgets(ctx, tenant, onePool, pdbTestPods(tenant, "pool-0", 7)); err != nil {
 			t.Fatal(err)
 		}
-		if got := getPDB(t, cli, "t-pool-1").Spec.MaxUnavailable.IntValue(); got != 2 {
-			t.Errorf("6 x 1 (EC:3, data = parity): maxUnavailable %d, want 2, not the 4 pool 0's parity gives", got)
+		if getPDB(t, cli, "t-pool-0") != nil {
+			t.Error("the tenant keeps a budget next to one that selects every pod")
+		}
+	})
+
+	t.Run("pools of different sets, one parity reported", func(t *testing.T) {
+		tenant := pdbTestTenant(map[string]string{PDBMaxUnavailableAnnotation: "4"}, 4, 4)
+		c, cli := pdbTestController(t)
+		info := storageInfoFor([]struct{ servers, drives, setSize, parity int }{{4, 4, 16, 4}, {4, 2, 8, 4}})
+		if err := c.syncPoolDisruptionBudgets(ctx, tenant, info, nil); err != nil {
+			t.Fatal(err)
+		}
+		if got := getPDB(t, cli, "t-pool-1").Spec.MaxUnavailable.IntValue(); got != 1 {
+			t.Errorf("4 x 2 in sets of 8 (EC:4, data = parity): maxUnavailable %d, want 1", got)
 		}
 	})
 }
 
 // pdbTestPods are the pods of a pool, Ready except the ones named.
-func pdbTestPods(tenant *miniov2.Tenant, pool string, n int, notReady ...string) []client.Object {
-	var pods []client.Object
+func pdbTestPods(tenant *miniov2.Tenant, pool string, n int, notReady ...string) []corev1.Pod {
+	var pods []corev1.Pod
 	for i := 0; i < n; i++ {
 		name := fmt.Sprintf("%s-%s-%d", tenant.Name, pool, i)
 		ready := corev1.ConditionTrue
@@ -521,7 +577,7 @@ func pdbTestPods(tenant *miniov2.Tenant, pool string, n int, notReady ...string)
 				ready = corev1.ConditionFalse
 			}
 		}
-		pods = append(pods, &corev1.Pod{
+		pods = append(pods, corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{
 				Name: name, Namespace: tenant.Namespace,
 				Labels: map[string]string{miniov2.TenantLabel: tenant.Name, miniov2.PoolLabel: pool},

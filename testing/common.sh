@@ -1263,26 +1263,61 @@ function wait_pdb_spec() {
   die "budget $2 is '$(pdb_spec "$1" "$2")', want '$3'"
 }
 
+# usage: wait_pdb_allowed <namespace> <budget> <disruptionsAllowed> <seconds>
+function wait_pdb_allowed() {
+  local _
+  for _ in $(seq 1 "$4"); do
+    if [[ $(kubectl -n "$1" get pdb "$2" -o jsonpath='{.status.disruptionsAllowed}') == "$3" ]]; then
+      echo "wait_pdb_allowed(): $2 allows $3"
+      return 0
+    fi
+    sleep 1
+  done
+  kubectl -n "$1" get pdb "$2" -o yaml
+  die "budget $2 does not allow $3 disruptions"
+}
+
+# an eviction of a pod through the API, not carried out (dryRun)
+# usage: evict_dry_run <namespace> <pod>
+function evict_dry_run() {
+  printf '{"apiVersion": "policy/v1", "kind": "Eviction", "metadata": {"name": "%s", "namespace": "%s"}}' "$2" "$1" |
+    kubectl create --raw "/api/v1/namespaces/$1/pods/$2/eviction?dryRun=All" -f -
+}
+
 # The pool's PodDisruptionBudget (fork note 19): created by the Operator with the
 # size the erasure layout allows (tenant-lite: 4 servers x 2 drives, one set of 8,
-# EC:2 -> one server), unhealthy pods always evictable; a budget as the upstream
-# Operator v6 left it (minAvailable) is taken over on a real API server.
+# EC:2 -> one server); a budget as the upstream Operator v6 left it (minAvailable)
+# is taken over on a real API server; an eviction is allowed while all pods are
+# Ready and refused while one is not.
 # usage: check_pool_disruption_budgets <namespace> <tenant>
 function check_pool_disruption_budgets() {
   local pdb="$2-pool-0"
   echo "check_pool_disruption_budgets(): $1/$pdb"
-  wait_pdb_spec "$1" "$pdb" "1//AlwaysAllow/Tenant" 360
+  wait_pdb_spec "$1" "$pdb" "1///Tenant" 360
 
-  echo "the budget as v6 left it: minAvailable, no eviction policy"
+  echo "the budget as v6 left it: minAvailable"
   try kubectl -n "$1" patch pdb "$pdb" --type=json -p '[
     {"op": "remove", "path": "/spec/maxUnavailable"},
-    {"op": "remove", "path": "/spec/unhealthyPodEvictionPolicy"},
     {"op": "add", "path": "/spec/minAvailable", "value": 3}]'
   pdb_spec "$1" "$pdb"
   echo
   # the health check runs every second while the tenant is not green
+  try kubectl -n "$1" delete pod "$2-pool-0-0" --wait=true
+  wait_pdb_spec "$1" "$pdb" "1///Tenant" 300
+  try kubectl wait --namespace "$1" --for=condition=ready pod \
+    --selector "v1.min.io/tenant=$2" --timeout=300s
+
+  echo "an eviction while all pods are Ready: allowed"
+  wait_pdb_allowed "$1" "$pdb" 1 120
+  evict_dry_run "$1" "$2-pool-0-1" || die "eviction of $2-pool-0-1 refused with all pods Ready"
+  echo "an eviction while one pod is not Ready: refused"
+  # not waiting: a terminating pod already counts as unavailable, and the window
+  # lasts its graceful stop plus the new pod's start
   try kubectl -n "$1" delete pod "$2-pool-0-0" --wait=false
-  wait_pdb_spec "$1" "$pdb" "1//AlwaysAllow/Tenant" 300
+  wait_pdb_allowed "$1" "$pdb" 0 120
+  if evict_dry_run "$1" "$2-pool-0-1"; then
+    die "eviction of $2-pool-0-1 allowed while $2-pool-0-0 is not Ready"
+  fi
   try kubectl wait --namespace "$1" --for=condition=ready pod \
     --selector "v1.min.io/tenant=$2" --timeout=300s
 }

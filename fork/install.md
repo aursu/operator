@@ -216,18 +216,22 @@ from the erasure layout the tenant reports: by default one server per pool may
 be evicted at a time (`kubectl drain`, node upgrades), never more than the
 erasure sets can lose ([note 19](notes/19-pool-disruption-budgets.md)).
 
-- **Drives already offline or healing** on running servers use up part of what a
-  set can lose, and Kubernetes cannot see them: the budget shrinks by them, down
-  to `maxUnavailable: 0` - no eviction from that pool until they are back. A
-  drain then waits. The Operator notices a failed drive at its next health check
+- **Drives already offline or healing** use up part of what a set can lose, and
+  Kubernetes cannot see them: the budget shrinks by them, down to
+  `maxUnavailable: 0` - no eviction from that pool until they are back. A drain
+  then waits, **also the drain of the node with the failed drive**. The way
+  out: `kubectl drain --disable-eviction` (deletes the pods, not subject to
+  budgets), deleting that pod by hand, or `v1.min.io/pdb: disabled` for the
+  time of the work. The Operator notices a failed drive at its next health check
   (every 5 minutes while the tenant is green, every second while it is not).
-- **Pods that are not Ready** may always be evicted
-  (`unhealthyPodEvictionPolicy: AlwaysAllow`): they add nothing to quorum.
+- **Pods that are not Ready** follow Kubernetes' default: evicted only while the
+  pool is within its budget.
 - **Budgets left by the upstream Operator v6** (`minAvailable`, same names) are
   taken over: `minAvailable` is replaced by `maxUnavailable`.
 - **Your own budget over the tenant's pods** (another name, e.g. a selector on
-  `v1.min.io/tenant`): the Operator keeps none for those pools, since two budgets
-  over one pod make every eviction of it fail. Remove yours to use the Operator's.
+  `v1.min.io/tenant`, or an empty selector): the Operator keeps none for those
+  pools, since two budgets over one pod make every eviction of it fail. Remove
+  yours to use the Operator's.
 - Tenant annotations: `v1.min.io/pdb-max-unavailable: "<n>"` allows more servers
   at once (still capped by the layout); `v1.min.io/pdb: disabled` deletes the
   Operator's budgets - also when the tenant does not answer, so it is the way out

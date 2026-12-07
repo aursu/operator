@@ -23,9 +23,9 @@ package controller
 // erasure layout the tenant reports, not from the number of servers alone: a
 // pool can lose as many servers at once as its erasure sets can lose drives,
 // divided by the drives one server holds in one set. Drives that are already
-// offline or healing on servers whose pods count as healthy use up part of that
-// allowance: Kubernetes cannot see them, so the budget shrinks by them, down to
-// 0 (no eviction) until they are back.
+// offline or healing use up part of that allowance: Kubernetes counts pods, not
+// drives, so the budget shrinks by them, down to 0 (no eviction) until they are
+// back.
 
 import (
 	"context"
@@ -35,13 +35,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/minio/madmin-go/v3"
 	miniov2 "github.com/minio/operator/pkg/apis/minio.min.io/v2"
 	"github.com/minio/operator/pkg/runtime"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
-	k8serrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -70,16 +71,17 @@ type poolLayout struct {
 	// in one erasure set of the pool.
 	DrivesPerServerInSet int
 	// Unavailable is the largest number of drives of one erasure set of the
-	// pool that are offline or healing on servers whose pods count as healthy.
+	// pool that are offline or healing.
 	Unavailable int
-	// Servers are the pool's servers (pod names), as the drives name them.
+	// Servers are the pool's servers (the first label of the drives' hosts).
 	Servers map[string]bool
 }
 
 // poolParity is the data and parity of the standard storage class in a pool
-// whose sets have setDrives drives. The server reports one parity for all pools
-// (pool 0's when no storage class is configured) and data = set size - that
-// parity; the parity a pool really writes with is at most half its set.
+// whose sets have setDrives drives. The server applies one parity to all pools
+// (the configured one, or the default for pool 0's set size) and refuses to
+// start when it is more than half of a pool's set; the cap here only guards
+// against a report that breaks that rule.
 func poolParity(setDrives, reportedParity int) (data, parity int) {
 	parity = min(reportedParity, setDrives/2)
 	return setDrives - parity, parity
@@ -87,10 +89,7 @@ func poolParity(setDrives, reportedParity int) (data, parity int) {
 
 // poolLayouts reads the erasure layout of every pool from a StorageInfo answer.
 // Pools are in the server's order, which is the order of tenant.Spec.Pools.
-// healthy reports whether a server's pod counts as healthy for a budget (Ready);
-// drives of other servers are not counted as unavailable, Kubernetes already
-// counts their pods.
-func poolLayouts(info madmin.StorageInfo, healthy func(server string) bool) ([]poolLayout, error) {
+func poolLayouts(info madmin.StorageInfo) ([]poolLayout, error) {
 	data := info.Backend.StandardSCData
 	if len(data) == 0 {
 		return nil, fmt.Errorf("no erasure layout in the storage info")
@@ -135,7 +134,9 @@ func poolLayouts(info madmin.StorageInfo, healthy func(server string) bool) ([]p
 		s := set{disk.PoolIndex, disk.SetIndex}
 		drives[serverInSet{s, server}]++
 		layouts[disk.PoolIndex].Servers[server] = true
-		if (disk.State != madmin.DriveStateOk || disk.Healing) && (healthy == nil || healthy(server)) {
+		// counted whatever the state of the server's pod: a pod that is Ready
+		// again has its drives back only when the tenant reports them "ok"
+		if disk.State != madmin.DriveStateOk || disk.Healing {
 			unavailable[s]++
 		}
 	}
@@ -153,10 +154,10 @@ func poolLayouts(info madmin.StorageInfo, healthy func(server string) bool) ([]p
 	return layouts, nil
 }
 
-// endpointServer is the server of a drive endpoint: its pod name, the first
-// label of the host ("https://t-pool-0-3.t-hl.ns.svc.cluster.local:9000/export0"
-// -> "t-pool-0-3"); an IP address as it is. A local path stands for the one
-// server of a single-server setup.
+// endpointServer is the server of a drive endpoint: the first label of the host
+// ("https://t-pool-0-3.t-hl.ns.svc.cluster.local:9000/export0" -> "t-pool-0-3",
+// the pod name); an IP address as it is. A local path stands for the one server
+// of a single-server setup.
 func endpointServer(endpoint string) string {
 	u, err := url.Parse(endpoint)
 	if err != nil || u.Host == "" {
@@ -201,33 +202,41 @@ func wantedPDBMaxUnavailable(tenant *miniov2.Tenant) (int, bool) {
 	if v, ok := annotations[PDBMaxUnavailableAnnotation]; ok {
 		n, err := strconv.Atoi(strings.TrimSpace(v))
 		if err == nil && n >= 1 {
+			logPDBOnChange(tenant, pdbLogAnnotation, "")
 			return n, true
 		}
-		logPDBOnChange(tenant, "", fmt.Sprintf("annotation %s=%q is not a number >= 1, using %d",
+		logPDBOnChange(tenant, pdbLogAnnotation, fmt.Sprintf("annotation %s=%q is not a number >= 1, using %d",
 			PDBMaxUnavailableAnnotation, v, defaultPDBMaxUnavailable))
 		return defaultPDBMaxUnavailable, true
 	}
-	logPDBOnChange(tenant, "", "")
+	logPDBOnChange(tenant, pdbLogAnnotation, "")
 	return defaultPDBMaxUnavailable, true
 }
 
-// pdbLogged holds the last message logged per tenant pool ("" key: the tenant),
-// so that a state that lasts is logged once, not on every health check.
+// Keys of the tenant-wide messages of logPDBOnChange (pool keys are pool names).
+const (
+	pdbLogAnnotation = " annotation"
+	pdbLogLayout     = " layout"
+)
+
+// pdbLogged holds the last message logged per tenant and key (a pool name, or
+// one of the pdbLog keys), so that a state that lasts is logged once, not on
+// every health check.
 var pdbLogged sync.Map
 
-// logPDBOnChange logs msg for a tenant's pool when it differs from the last one
-// logged; an empty msg only clears it.
-func logPDBOnChange(tenant *miniov2.Tenant, pool, msg string) {
-	key := tenant.Namespace + "/" + tenant.Name + "/" + pool
-	if prev, ok := pdbLogged.Load(key); ok && prev.(string) == msg {
+// logPDBOnChange logs msg for a tenant and key when it differs from the last
+// one logged; an empty msg only clears it.
+func logPDBOnChange(tenant *miniov2.Tenant, key, msg string) {
+	k := tenant.Namespace + "/" + tenant.Name + "/" + key
+	if prev, ok := pdbLogged.Load(k); ok && prev.(string) == msg {
 		return
 	}
-	pdbLogged.Store(key, msg)
+	pdbLogged.Store(k, msg)
 	if msg == "" {
 		return
 	}
-	if pool != "" {
-		msg = "pool " + pool + ": " + msg
+	if !strings.HasPrefix(key, " ") {
+		msg = "pool " + key + ": " + msg
 	}
 	klog.Warningf("'%s/%s' disruption budget: %s", tenant.Namespace, tenant.Name, msg)
 }
@@ -245,34 +254,21 @@ func poolSelector(tenant *miniov2.Tenant, poolName string) map[string]string {
 	}
 }
 
-// podHealthy is a pod a PodDisruptionBudget counts as healthy: Ready and not
-// being deleted.
-func podHealthy(pod *corev1.Pod) bool {
-	if pod.DeletionTimestamp != nil {
-		return false
-	}
-	for _, c := range pod.Status.Conditions {
-		if c.Type == corev1.PodReady {
-			return c.Status == corev1.ConditionTrue
-		}
-	}
-	return false
-}
-
 // foreignBudget is the name of a budget the tenant does not control whose
-// selector matches one of the pods, or "".
-func foreignBudget(tenant *miniov2.Tenant, budgets []policyv1.PodDisruptionBudget, pods []*corev1.Pod) string {
+// selector matches one of the pods, or "". An empty selector matches every pod
+// of the namespace; only a missing one matches none.
+func foreignBudget(tenant *miniov2.Tenant, budgets []policyv1.PodDisruptionBudget, pods []corev1.Pod) string {
 	for i := range budgets {
 		pdb := &budgets[i]
 		if metav1.IsControlledBy(pdb, tenant) || pdb.Spec.Selector == nil {
 			continue
 		}
 		selector, err := metav1.LabelSelectorAsSelector(pdb.Spec.Selector)
-		if err != nil || selector.Empty() {
+		if err != nil {
 			continue
 		}
-		for _, pod := range pods {
-			if selector.Matches(labels.Set(pod.Labels)) {
+		for j := range pods {
+			if selector.Matches(labels.Set(pods[j].Labels)) {
 				return pdb.Name
 			}
 		}
@@ -281,42 +277,36 @@ func foreignBudget(tenant *miniov2.Tenant, budgets []policyv1.PodDisruptionBudge
 }
 
 // syncPoolDisruptionBudgets keeps one budget per pool, sized from the erasure
-// layout in info. It changes nothing while the layout and the spec disagree (a
-// pool being added or decommissioned), never touches a budget the tenant does
-// not own, and gives a pool no budget of its own while another budget covers its
-// pods (two budgets over one pod make every eviction of it fail).
-func (c *Controller) syncPoolDisruptionBudgets(ctx context.Context, tenant *miniov2.Tenant, info madmin.StorageInfo) error {
+// layout in info; pods are the tenant's pods. It changes nothing while the
+// layout and the spec disagree (a pool being added or decommissioned), never
+// touches a budget the tenant does not own, and gives a pool no budget of its
+// own while another budget covers its pods (two budgets over one pod make every
+// eviction of it fail). With the budgets turned off it does nothing: the health
+// check deletes them before it calls the tenant.
+func (c *Controller) syncPoolDisruptionBudgets(ctx context.Context, tenant *miniov2.Tenant, info madmin.StorageInfo, pods []corev1.Pod) error {
 	wanted, enabled := wantedPDBMaxUnavailable(tenant)
 	if !enabled {
-		return c.deletePoolDisruptionBudgets(ctx, tenant, nil)
+		return nil
 	}
 
-	podList := &corev1.PodList{}
-	if err := c.k8sClient.List(ctx, podList, client.InNamespace(tenant.Namespace),
-		client.MatchingLabels{miniov2.TenantLabel: tenant.Name}); err != nil {
-		return err
-	}
-	healthy := map[string]bool{}
-	poolPods := map[string][]*corev1.Pod{}
-	for i := range podList.Items {
-		pod := &podList.Items[i]
-		healthy[pod.Name] = podHealthy(pod)
-		poolPods[pod.Labels[miniov2.PoolLabel]] = append(poolPods[pod.Labels[miniov2.PoolLabel]], pod)
-	}
-
-	layouts, err := poolLayouts(info, func(server string) bool { return healthy[server] })
+	layouts, err := poolLayouts(info)
 	if err != nil {
 		return err
 	}
-	if msg := layoutMismatch(tenant, layouts); msg != "" {
-		logPDBOnChange(tenant, "", msg+": budgets unchanged")
+	if msg := layoutMismatch(tenant, layouts, c.hostsTemplate == ""); msg != "" {
+		logPDBOnChange(tenant, pdbLogLayout, msg+": budgets unchanged")
 		return nil
 	}
-	logPDBOnChange(tenant, "", "")
+	logPDBOnChange(tenant, pdbLogLayout, "")
 
 	budgets := &policyv1.PodDisruptionBudgetList{}
 	if err := c.k8sClient.List(ctx, budgets, client.InNamespace(tenant.Namespace)); err != nil {
 		return err
+	}
+	poolPods := map[string][]corev1.Pod{}
+	for i := range pods {
+		pool := pods[i].Labels[miniov2.PoolLabel]
+		poolPods[pool] = append(poolPods[pool], pods[i])
 	}
 
 	keep := map[string]bool{}
@@ -341,7 +331,7 @@ func (c *Controller) syncPoolDisruptionBudgets(ctx context.Context, tenant *mini
 		maxUnavailable := min(wanted, canLose, int(pool.Servers)-1)
 		switch {
 		case maxUnavailable < 1:
-			logPDBOnChange(tenant, pool.Name, fmt.Sprintf("%d drives of an erasure set are offline or healing on running servers:"+
+			logPDBOnChange(tenant, pool.Name, fmt.Sprintf("%d drives of an erasure set are offline or healing:"+
 				" no eviction until they are back (maxUnavailable 0)", layout.Unavailable))
 			maxUnavailable = 0
 		case wanted > canLose:
@@ -350,18 +340,19 @@ func (c *Controller) syncPoolDisruptionBudgets(ctx context.Context, tenant *mini
 			logPDBOnChange(tenant, pool.Name, "")
 		}
 		keep[pool.Name] = true
-		if err := c.syncPoolDisruptionBudget(ctx, tenant, pool, maxUnavailable); err != nil {
+		if err := c.syncPoolDisruptionBudget(ctx, tenant, pool, maxUnavailable, budgets.Items); err != nil {
 			return err
 		}
 	}
-	return c.deletePoolDisruptionBudgets(ctx, tenant, keep)
+	return c.deleteListedPoolDisruptionBudgets(ctx, tenant, keep, budgets.Items)
 }
 
 // layoutMismatch says why the reported layout is not the spec's pools, or "":
-// the number of pools, or a pool whose servers are not the pods of its
-// StatefulSet (a pool replaced by another while the servers still run the old
-// arguments).
-func layoutMismatch(tenant *miniov2.Tenant, layouts []poolLayout) string {
+// the number of pools or of a pool's servers, or (byName: the Operator names the
+// servers after their pods, no hosts template) a pool whose servers are not the
+// pods of its StatefulSet - a pool replaced by another while the servers still
+// run the old arguments.
+func layoutMismatch(tenant *miniov2.Tenant, layouts []poolLayout, byName bool) string {
 	if len(layouts) != len(tenant.Spec.Pools) {
 		return fmt.Sprintf("%d pools in the spec, %d in the storage info", len(tenant.Spec.Pools), len(layouts))
 	}
@@ -371,44 +362,65 @@ func layoutMismatch(tenant *miniov2.Tenant, layouts []poolLayout) string {
 			// one server: its drives are local paths, and it gets no budget anyway
 			continue
 		}
-		prefix := tenant.PoolStatefulsetName(pool) + "-"
-		legacy := tenant.LegacyStatefulsetName(pool) + "-"
-		for server := range layouts[i].Servers {
-			if !strings.HasPrefix(server, prefix) && !strings.HasPrefix(server, legacy) {
-				return fmt.Sprintf("pool %d of the storage info has server %q, not one of %s*", i, server, prefix)
-			}
-		}
 		if len(layouts[i].Servers) != int(pool.Servers) {
 			return fmt.Sprintf("pool %s: %d servers in the spec, %d in the storage info", pool.Name, pool.Servers, len(layouts[i].Servers))
+		}
+		if !byName {
+			continue
+		}
+		for server := range layouts[i].Servers {
+			if !isPodOf(server, tenant.PoolStatefulsetName(pool)) && !isPodOf(server, tenant.LegacyStatefulsetName(pool)) {
+				return fmt.Sprintf("pool %d of the storage info has server %q, not a pod of %s", i, server, tenant.PoolStatefulsetName(pool))
+			}
 		}
 	}
 	return ""
 }
 
-// syncPoolDisruptionBudget creates or updates the budget of one pool.
-func (c *Controller) syncPoolDisruptionBudget(ctx context.Context, tenant *miniov2.Tenant, pool *miniov2.Pool, maxUnavailable int) error {
-	pdb := &policyv1.PodDisruptionBudget{}
-	pdb.SetName(poolPDBName(tenant, pool))
-	pdb.SetNamespace(tenant.Namespace)
+// isPodOf reports whether name is a pod of the StatefulSet ssName: ssName, a
+// dash and an ordinal.
+func isPodOf(name, ssName string) bool {
+	ordinal, found := strings.CutPrefix(name, ssName+"-")
+	if !found || ordinal == "" {
+		return false
+	}
+	for _, r := range ordinal {
+		if !unicode.IsDigit(r) {
+			return false
+		}
+	}
+	return true
+}
 
-	existing := &policyv1.PodDisruptionBudget{}
-	err := c.k8sClient.Get(ctx, client.ObjectKeyFromObject(pdb), existing)
-	switch {
-	case err == nil:
+// syncPoolDisruptionBudget creates or updates the budget of one pool; budgets
+// are the namespace's budgets.
+func (c *Controller) syncPoolDisruptionBudget(ctx context.Context, tenant *miniov2.Tenant, pool *miniov2.Pool, maxUnavailable int,
+	budgets []policyv1.PodDisruptionBudget,
+) error {
+	name := poolPDBName(tenant, pool)
+	value := intstr.FromInt32(int32(maxUnavailable))
+	selector := metav1.SetAsLabelSelector(labels.Set(poolSelector(tenant, pool.Name)))
+	for i := range budgets {
+		existing := &budgets[i]
+		if existing.Name != name {
+			continue
+		}
 		if !metav1.IsControlledBy(existing, tenant) {
-			// a budget of this name the tenant does not own covers the pool's pods:
 			// foreignBudget has found it already, unless the pool has no pods yet
 			logPDBOnChange(tenant, pool.Name, fmt.Sprintf("PodDisruptionBudget %s exists and is not the tenant's; left as it is", existing.Name))
 			return nil
 		}
-	case k8serrors.IsNotFound(err):
-	default:
-		return err
+		if existing.Spec.MinAvailable == nil && existing.Spec.MaxUnavailable != nil && *existing.Spec.MaxUnavailable == value &&
+			existing.Spec.UnhealthyPodEvictionPolicy == nil && equality.Semantic.DeepEqual(existing.Spec.Selector, selector) &&
+			labels.SelectorFromSet(poolSelector(tenant, pool.Name)).Matches(labels.Set(existing.Labels)) {
+			return nil
+		}
 	}
 
-	value := intstr.FromInt32(int32(maxUnavailable))
-	alwaysAllow := policyv1.AlwaysAllow
-	_, err = runtime.NewObjectSyncer(ctx, c.k8sClient, tenant, func() error {
+	pdb := &policyv1.PodDisruptionBudget{}
+	pdb.SetName(name)
+	pdb.SetNamespace(tenant.Namespace)
+	_, err := runtime.NewObjectSyncer(ctx, c.k8sClient, tenant, func() error {
 		if pdb.Labels == nil {
 			pdb.Labels = map[string]string{}
 		}
@@ -418,26 +430,35 @@ func (c *Controller) syncPoolDisruptionBudget(ctx context.Context, tenant *minio
 		// the v6 budgets carry minAvailable; only one of the two may be set
 		pdb.Spec.MinAvailable = nil
 		pdb.Spec.MaxUnavailable = &value
-		pdb.Spec.Selector = metav1.SetAsLabelSelector(labels.Set(poolSelector(tenant, pool.Name)))
-		// a pod that is not Ready adds nothing to the erasure sets' quorum: it
-		// may always be evicted, or its node could never be drained
-		pdb.Spec.UnhealthyPodEvictionPolicy = &alwaysAllow
+		pdb.Spec.Selector = selector
+		// Kubernetes' default for pods that are not Ready: evicted only while the
+		// pool is within its budget. AlwaysAllow would let a drain evict a serving
+		// pod in the second its probe fails (period 1 s, one failure), whatever
+		// the budget.
+		pdb.Spec.UnhealthyPodEvictionPolicy = nil
 		return nil
 	}, pdb, runtime.SyncTypeCreateOrUpdate).Sync(ctx)
 	return err
 }
 
-// deletePoolDisruptionBudgets deletes the tenant's own budgets of the pools
-// not in keep (nil: all of them).
-func (c *Controller) deletePoolDisruptionBudgets(ctx context.Context, tenant *miniov2.Tenant, keep map[string]bool) error {
+// deletePoolDisruptionBudgets deletes all the tenant's own budgets.
+func (c *Controller) deletePoolDisruptionBudgets(ctx context.Context, tenant *miniov2.Tenant) error {
 	list := &policyv1.PodDisruptionBudgetList{}
 	if err := c.k8sClient.List(ctx, list, client.InNamespace(tenant.Namespace),
 		client.MatchingLabels{miniov2.TenantLabel: tenant.Name}); err != nil {
 		return err
 	}
-	for i := range list.Items {
-		pdb := &list.Items[i]
-		if !metav1.IsControlledBy(pdb, tenant) || keep[pdb.Labels[miniov2.PoolLabel]] {
+	return c.deleteListedPoolDisruptionBudgets(ctx, tenant, nil, list.Items)
+}
+
+// deleteListedPoolDisruptionBudgets deletes the tenant's own budgets among
+// budgets whose pool is not in keep (nil: all of them).
+func (c *Controller) deleteListedPoolDisruptionBudgets(ctx context.Context, tenant *miniov2.Tenant, keep map[string]bool,
+	budgets []policyv1.PodDisruptionBudget,
+) error {
+	for i := range budgets {
+		pdb := &budgets[i]
+		if !metav1.IsControlledBy(pdb, tenant) || pdb.Labels[miniov2.TenantLabel] != tenant.Name || keep[pdb.Labels[miniov2.PoolLabel]] {
 			continue
 		}
 		if err := c.k8sClient.Delete(ctx, pdb); client.IgnoreNotFound(err) != nil {
