@@ -1173,39 +1173,52 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 			tenantName, images[0], tenant.Spec.Image)
 
 		latest, err := c.fetchArtifacts(tenant)
-		if err != nil {
+		switch {
+		case errors.Is(err, miniov2.ErrTarFilesMissing):
+			// The image carries no update artifacts (no minio.minisig, as
+			// the fork's images): MinIO's in-place update cannot run, so go
+			// straight to the StatefulSet update below instead of failing
+			// this sync and taking that path only on the next one (fork
+			// note 23).
+			c.removeArtifacts()
+			klog.Infof("Tenant '%s': image %s has no update artifacts (%v); updating the StatefulSets without an in-place update",
+				tenantName, tenant.Spec.Image, err)
+			c.recorder.Event(tenant, corev1.EventTypeNormal, "InPlaceUpdateSkipped",
+				fmt.Sprintf("Image %s has no update artifacts (minio, minio.sha256sum, minio.minisig); updating the StatefulSets", tenant.Spec.Image))
+		case err != nil:
 			// Do not remove assets with errors, keep them for investigation.
 			return WrapResult(Result{}, err)
-		}
-		defer c.removeArtifacts()
-		updateURL, err := tenant.UpdateURL(latest, fmt.Sprintf("http://operator.%s.svc.%s:%s%s",
-			miniov2.GetNSFromFile(),
-			miniov2.GetClusterDomain(),
-			common.UpgradeServerPort,
-			common.WebhookAPIUpdate,
-		))
-		if err != nil {
-			err = fmt.Errorf("Unable to get canonical update URL for Tenant '%s', failed with %v", tenantName, err)
-			if _, terr := c.updateTenantStatus(ctx, tenant, err.Error(), totalAvailableReplicas); terr != nil {
-				return WrapResult(Result{}, terr)
+		default:
+			defer c.removeArtifacts()
+			updateURL, err := tenant.UpdateURL(latest, fmt.Sprintf("http://operator.%s.svc.%s:%s%s",
+				miniov2.GetNSFromFile(),
+				miniov2.GetClusterDomain(),
+				common.UpgradeServerPort,
+				common.WebhookAPIUpdate,
+			))
+			if err != nil {
+				err = fmt.Errorf("Unable to get canonical update URL for Tenant '%s', failed with %v", tenantName, err)
+				if _, terr := c.updateTenantStatus(ctx, tenant, err.Error(), totalAvailableReplicas); terr != nil {
+					return WrapResult(Result{}, terr)
+				}
+
+				// Correct URL could not be obtained, not proceeding to update.
+				return WrapResult(Result{}, err)
 			}
 
-			// Correct URL could not be obtained, not proceeding to update.
-			return WrapResult(Result{}, err)
-		}
+			klog.V(4).Infof("Updating Tenant %s MinIO version from: %s, to: %s -> URL: %s",
+				tenantName, tenant.Spec.Image, images[0], updateURL)
 
-		klog.V(4).Infof("Updating Tenant %s MinIO version from: %s, to: %s -> URL: %s",
-			tenantName, tenant.Spec.Image, images[0], updateURL)
-
-		if err := c.updateServer(
-			ctx,
-			tenantName,
-			tenant,
-			totalAvailableReplicas,
-			adminClnt,
-			updateURL,
-		); err != nil {
-			return WrapResult(Result{}, err)
+			if err := c.updateServer(
+				ctx,
+				tenantName,
+				tenant,
+				totalAvailableReplicas,
+				adminClnt,
+				updateURL,
+			); err != nil {
+				return WrapResult(Result{}, err)
+			}
 		}
 
 		for _, pool := range tenant.Spec.Pools {
