@@ -32,7 +32,11 @@ at once: 6 drives of a set that can lose 4.
 off (the Operator then deletes the budgets it owns for the tenant). Off -
 neither variable nor annotation - the Operator creates, changes and deletes no
 budget, the upstream v6 leftovers included: the behaviour of `v7.1.1-aursu.6`.
-A value of the annotation other than these two is logged and ignored.
+A value of the annotation other than these two is logged and ignored; the
+variable is on for `on`, `true`, `yes`, `1`, `enabled`. To stop the budgets of a
+tenant, `disabled`: removing the variable or the annotation leaves them as last
+written (a budget of 0 stays 0), since off touches nothing. `disabled` deletes
+every budget the tenant owns, v6 leftovers included.
 
 When on, `pkg/controller/pdb.go`, called by the health check
 (`updateHealthStatusForTenant`) right after a successful `StorageInfo`:
@@ -58,7 +62,8 @@ When on, `pkg/controller/pdb.go`, called by the health check
   whatever the state of their server's pod. Kubernetes counts pods, not drives.
   A server that is down is counted twice - by Kubernetes as a pod that is not
   Ready, here by its drives - which only makes the budget stricter while it is
-  down (one server at a time stays one server at a time). Counting its drives
+  down (one server at a time stays one server at a time; a wanted value above
+  1 is honoured up to about half of what the layout allows). Counting its drives
   is what keeps the budget down when its pod is Ready again but its drives are
   not back yet: a Ready pod means the MinIO process listens
   ([note 21](21-sidecar-readiness-no-delay.md)), and Kubernetes would allow the
@@ -152,9 +157,10 @@ retries). Deleting pods (`kubectl delete pod`, the Operator's own restarts,
 - **A budget of 0 also blocks the drain of the node that holds the failed
   drive**, although evicting that server would be safe (its drives include the
   failed one). With local volumes the drive comes back only after that node is
-  serviced. The way out: `kubectl drain --disable-eviction` (deletes the pods,
-  not subject to budgets), deleting that pod by hand, or
-  `v1.min.io/pdb: disabled` for the time of the work.
+  serviced. The way out: `v1.min.io/pdb: disabled` for the time of the work;
+  deleting that pod by hand once its node is cordoned (otherwise it comes back
+  with the same failed drive); or `kubectl drain --disable-eviction`, which
+  ignores every budget of every pod on that node.
 - A pod that is not Ready blocks its own eviction while the pool is out of
   budget (Kubernetes' default policy, above); the same ways out apply.
 - Objects written while a server was away are healed by MinIO in the
@@ -197,7 +203,9 @@ retries). Deleting pods (`kubectl delete pod`, the Operator's own restarts,
 - Kind (`testing/deploy-tenant.sh`, `check_pool_disruption_budgets`): no budget
   while off (the Operator installed without the variable, the tenant green);
   with the annotation `enabled` the tenant's budget `myminio-pool-0` is
-  `maxUnavailable: 1`, owned by the Tenant;
+  `maxUnavailable: 1`, owned by the Tenant; a server kept away (its node
+  cordoned, its pod Pending) takes the budget to 0 and an eviction is refused
+  by it; `disabled` deletes the budget while the tenant is not green;
   patched back to a v6 budget (`minAvailable: 3`), it is taken over again on a
   real API server; an eviction (dry run) is allowed with all pods Ready and
   refused while one is not.

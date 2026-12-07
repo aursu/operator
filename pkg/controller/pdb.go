@@ -79,8 +79,9 @@ type poolLayout struct {
 	// Unavailable is the largest number of drives of one erasure set of the
 	// pool that are offline or healing.
 	Unavailable int
-	// Servers are the pool's servers (the first label of the drives' hosts).
-	Servers map[string]bool
+	// Servers are the pool's servers: the drives' host (host:port) -> the first
+	// label of the host, the pod name when the Operator names the servers.
+	Servers map[string]string
 }
 
 // poolParity is the data and parity of the standard storage class in a pool
@@ -122,7 +123,7 @@ func poolLayouts(info madmin.StorageInfo) ([]poolLayout, error) {
 		if layouts[i].Data <= 0 {
 			return nil, fmt.Errorf("storage info: pool %d: sets of %d drives with parity %d", i, setDrives, parities[i])
 		}
-		layouts[i].Servers = map[string]bool{}
+		layouts[i].Servers = map[string]string{}
 	}
 
 	type set struct{ pool, set int }
@@ -136,10 +137,10 @@ func poolLayouts(info madmin.StorageInfo) ([]poolLayout, error) {
 		if disk.PoolIndex < 0 || disk.PoolIndex >= len(data) {
 			return nil, fmt.Errorf("storage info: drive %q in pool %d of %d", disk.Endpoint, disk.PoolIndex, len(data))
 		}
-		server := endpointServer(disk.Endpoint)
+		server := endpointHost(disk.Endpoint)
 		s := set{disk.PoolIndex, disk.SetIndex}
 		drives[serverInSet{s, server}]++
-		layouts[disk.PoolIndex].Servers[server] = true
+		layouts[disk.PoolIndex].Servers[server] = endpointServer(disk.Endpoint)
 		// counted whatever the state of the server's pod: a pod that is Ready
 		// again has its drives back only when the tenant reports them "ok"
 		if disk.State != madmin.DriveStateOk || disk.Healing {
@@ -158,6 +159,15 @@ func poolLayouts(info madmin.StorageInfo) ([]poolLayout, error) {
 		}
 	}
 	return layouts, nil
+}
+
+// endpointHost is the server of a drive endpoint as the drives name it: its
+// host and port; "" for a local path (the one server of a single-server setup).
+func endpointHost(endpoint string) string {
+	if u, err := url.Parse(endpoint); err == nil {
+		return u.Host
+	}
+	return ""
 }
 
 // endpointServer is the server of a drive endpoint: the first label of the host
@@ -227,7 +237,8 @@ func pdbModeOf(tenant *miniov2.Tenant) pdbMode {
 	default:
 		logPDBOnChange(tenant, pdbLogMode, "")
 	}
-	if strings.EqualFold(strings.TrimSpace(os.Getenv(PDBEnv)), "on") {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(PDBEnv))) {
+	case "on", "true", "yes", "1", "enabled":
 		return pdbOn
 	}
 	return pdbOff
@@ -372,7 +383,10 @@ func (c *Controller) syncPoolDisruptionBudgets(ctx context.Context, tenant *mini
 			logPDBOnChange(tenant, pool.Name, fmt.Sprintf("%d drives of an erasure set are offline or healing:"+
 				" no eviction until they are back (maxUnavailable 0)", layout.Unavailable))
 			maxUnavailable = 0
-		case wanted > canLose:
+		case wanted > maxUnavailable && layout.Unavailable > 0:
+			logPDBOnChange(tenant, pool.Name, fmt.Sprintf("%d servers wanted, %d allowed: %d drives of an erasure set are offline or healing",
+				wanted, maxUnavailable, layout.Unavailable))
+		case wanted > maxUnavailable:
 			logPDBOnChange(tenant, pool.Name, fmt.Sprintf("%s=%d capped to %d by the erasure layout", PDBMaxUnavailableAnnotation, wanted, maxUnavailable))
 		default:
 			logPDBOnChange(tenant, pool.Name, "")
@@ -406,7 +420,7 @@ func layoutMismatch(tenant *miniov2.Tenant, layouts []poolLayout, byName bool) s
 		if !byName {
 			continue
 		}
-		for server := range layouts[i].Servers {
+		for _, server := range layouts[i].Servers {
 			if !isPodOf(server, tenant.PoolStatefulsetName(pool)) && !isPodOf(server, tenant.LegacyStatefulsetName(pool)) {
 				return fmt.Sprintf("pool %d of the storage info has server %q, not a pod of %s", i, server, tenant.PoolStatefulsetName(pool))
 			}

@@ -96,7 +96,7 @@ func storageInfoFor(pools []struct{ servers, drives, setSize, parity int }) madm
 
 func TestPoolLayouts(t *testing.T) {
 	info := storageInfoFor([]struct{ servers, drives, setSize, parity int }{
-		{7, 2, 14, 4}, // cryengine-prod
+		{7, 2, 14, 4}, // one set of 14
 		{4, 8, 16, 4}, // two sets, each with 4 drives of every server
 		{16, 1, 16, 4},
 	})
@@ -268,6 +268,9 @@ func TestPDBModeOf(t *testing.T) {
 		{"off", "", pdbOff},
 		{"on", "", pdbOn},
 		{" ON ", "", pdbOn},
+		{"true", "", pdbOn},
+		{"1", "", pdbOn},
+		{"no", "", pdbOff},
 		{"", "enabled", pdbOn},
 		{"", " Enabled ", pdbOn},
 		{"on", "disabled", pdbDelete},
@@ -518,7 +521,7 @@ func TestSyncPoolDisruptionBudgets(t *testing.T) {
 		}
 	})
 
-	t.Run("drives offline on Ready pods shrink the budget, down to 0", func(t *testing.T) {
+	t.Run("offline and healing drives shrink the budget, down to 0", func(t *testing.T) {
 		tenant := pdbTestTenant(map[string]string{PDBMaxUnavailableAnnotation: "2"}, 7)
 		c, cli := pdbTestController(t)
 		info := storageInfoFor([]struct{ servers, drives, setSize, parity int }{{7, 2, 14, 4}})
@@ -610,6 +613,18 @@ func TestSyncPoolDisruptionBudgets(t *testing.T) {
 		}
 	})
 
+	t.Run("another budget without a selector selects nothing", func(t *testing.T) {
+		tenant := pdbTestTenant(nil, 7)
+		none := &policyv1.PodDisruptionBudget{ObjectMeta: metav1.ObjectMeta{Name: "nothing", Namespace: "ns"}}
+		c, cli := pdbTestController(t, none)
+		if err := c.syncPoolDisruptionBudgets(ctx, tenant, onePool, pdbTestPods(tenant, "pool-0", 7)); err != nil {
+			t.Fatal(err)
+		}
+		if getPDB(t, cli, "t-pool-0") == nil {
+			t.Error("no budget of the tenant's although the other budget selects no pod")
+		}
+	})
+
 	t.Run("pools of different sets, one parity reported", func(t *testing.T) {
 		tenant := pdbTestTenant(map[string]string{PDBMaxUnavailableAnnotation: "4"}, 4, 4)
 		c, cli := pdbTestController(t)
@@ -623,23 +638,17 @@ func TestSyncPoolDisruptionBudgets(t *testing.T) {
 	})
 }
 
-// pdbTestPods are the pods of a pool, Ready except the ones named.
-func pdbTestPods(tenant *miniov2.Tenant, pool string, n int, notReady ...string) []corev1.Pod {
+// pdbTestPods are the Ready pods of a pool.
+func pdbTestPods(tenant *miniov2.Tenant, pool string, n int) []corev1.Pod {
 	var pods []corev1.Pod
 	for i := 0; i < n; i++ {
 		name := fmt.Sprintf("%s-%s-%d", tenant.Name, pool, i)
-		ready := corev1.ConditionTrue
-		for _, nr := range notReady {
-			if nr == name {
-				ready = corev1.ConditionFalse
-			}
-		}
 		pods = append(pods, corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{
 				Name: name, Namespace: tenant.Namespace,
 				Labels: map[string]string{miniov2.TenantLabel: tenant.Name, miniov2.PoolLabel: pool},
 			},
-			Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: ready}}},
+			Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}},
 		})
 	}
 	return pods

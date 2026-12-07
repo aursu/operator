@@ -229,10 +229,15 @@ deletes no budget - the ones the upstream Operator v6 left stay as they are.
         value: "on"
   ```
 
-  (`operator.env` replaces the chart's list: keep its entries.)
+  (`operator.env` replaces the chart's list: your current list plus this
+  entry.)
 - For one tenant: the annotation `v1.min.io/pdb: enabled` on the Tenant; and
   `v1.min.io/pdb: disabled` turns them off for one tenant when they are on for
   all.
+- **To stop them, set `v1.min.io/pdb: disabled`.** Removing the variable or the
+  annotation leaves the budgets as they were last written - a budget of 0 stays
+  0 - because off means the Operator touches no budget. `disabled` deletes every
+  budget the tenant owns, the ones the upstream Operator v6 left included.
 
 When on:
 
@@ -240,9 +245,10 @@ When on:
   Kubernetes cannot see them: the budget shrinks by them, down to
   `maxUnavailable: 0` - no eviction from that pool until they are back. A drain
   then waits, **also the drain of the node with the failed drive**. The way
-  out: `kubectl drain --disable-eviction` (deletes the pods, not subject to
-  budgets), deleting that pod by hand, or `v1.min.io/pdb: disabled` for the
-  time of the work. The Operator notices a failed drive at its next health check
+  out: `v1.min.io/pdb: disabled` for the time of the work; deleting that pod by
+  hand once its node is cordoned (otherwise it comes back with the same failed
+  drive); or `kubectl drain --disable-eviction`, which deletes the pods of that
+  node without asking any budget - of this tenant or of anything else on it. The Operator notices a failed drive at its next health check
   (every 5 minutes while the tenant is green, every second while it is not).
 - **Pods that are not Ready** follow Kubernetes' default: evicted only while the
   pool is within its budget.
@@ -253,7 +259,10 @@ When on:
   pools, since two budgets over one pod make every eviction of it fail. Remove
   yours to use the Operator's.
 - Tenant annotations: `v1.min.io/pdb-max-unavailable: "<n>"` allows more servers
-  at once (still capped by the layout); `v1.min.io/pdb: disabled` deletes the
+  at once, capped by the layout - and in practice by about half of it: a server
+  that is away counts twice, as a pod that is not Ready and by its offline
+  drives, so 2 on a pool that can lose 2 servers lets the second eviction wait
+  for the first server to come back; `v1.min.io/pdb: disabled` deletes the
   Operator's budgets of the tenant - also when the tenant does not answer, so it
   is the way out of a drain a budget blocks. Applied at the next health check.
 - A pool whose layout cannot lose a single server gets no budget, with a warning
