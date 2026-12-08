@@ -138,6 +138,31 @@ func TestClassify(t *testing.T) {
 	}
 }
 
+// TestClassifyOneSided: the MinIO container or the configuration volume in
+// only one of the two templates, in either direction.
+func TestClassifyOneSided(t *testing.T) {
+	tests := []struct {
+		name   string
+		change func(*corev1.PodTemplateSpec)
+	}{
+		{"configuration volume", func(p *corev1.PodTemplateSpec) { p.Spec.Volumes = nil }},
+		{"minio container", func(p *corev1.PodTemplateSpec) { p.Spec.Containers = p.Spec.Containers[1:] }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			with := poolTemplate()
+			without := poolTemplate()
+			tt.change(without)
+			if got := Classify(with, without); got != ClassServers {
+				t.Errorf("removed: Classify() = %s, want %s", got, ClassServers)
+			}
+			if got := Classify(without, with); got != ClassServers {
+				t.Errorf("added: Classify() = %s, want %s", got, ClassServers)
+			}
+		})
+	}
+}
+
 func TestClassifyUnknownRevision(t *testing.T) {
 	if got := Classify(nil, poolTemplate()); got != ClassServers {
 		t.Errorf("Classify(nil, t) = %s, want Servers", got)
