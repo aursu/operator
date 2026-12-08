@@ -1117,3 +1117,33 @@ func Test_poolSSMatchesSpec(t *testing.T) {
 		})
 	}
 }
+
+// poolSSMatchesSpec reads the StatefulSet of the informer cache: it must not
+// change it. And the target of an Operator-driven restart, left on a
+// StatefulSet, is a difference: the RollingUpdate path removes it with its
+// update (fork note 29).
+func TestPoolSSMatchesSpecAnnotations(t *testing.T) {
+	expected := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "t1-pool-0"}}
+	existing := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{
+		Name: "t1-pool-0",
+		Annotations: map[string]string{
+			corev1.LastAppliedConfigAnnotation: "{}",
+			miniov2.RestartTargetAnnotation:    "0123456789abcdef",
+		},
+	}}
+	matches, err := poolSSMatchesSpec(expected, existing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if matches {
+		t.Error("a StatefulSet with a restart target matches one without")
+	}
+	if _, ok := existing.Annotations[corev1.LastAppliedConfigAnnotation]; !ok {
+		t.Error("poolSSMatchesSpec changed the StatefulSet it was given")
+	}
+
+	delete(existing.Annotations, miniov2.RestartTargetAnnotation)
+	if matches, err = poolSSMatchesSpec(expected, existing); err != nil || !matches {
+		t.Errorf("without the restart target: matches %v, error %v", matches, err)
+	}
+}

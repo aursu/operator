@@ -73,3 +73,4 @@ A release `v7.1.1-aursu.<N>` is a pull request, then a tag; the tag starts
 | 26 | [Rendered configuration building blocks: sources, render, decision](notes/26-rendered-configuration-building-blocks.md) |
 | 27 | [The servers run the rendered configuration; Secret changes on confirmation](notes/27-rendered-configuration-applied.md) |
 | 28 | [Fixes after a review of the restarts and the rendered configuration](notes/28-restarts-review-fixes.md) |
+| 29 | [Review fixes, second part: a deleted configuration Secret, the restart target in statefulset mode](notes/29-review-fixes-second.md) |

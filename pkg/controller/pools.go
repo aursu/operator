@@ -77,7 +77,11 @@ func poolSSMatchesSpec(expectedStatefulSet, existingStatefulSet *appsv1.Stateful
 	for k, v := range expectedMetadata.Annotations {
 		expectedAnnotations[k] = v
 	}
-	currentAnnotations := existingStatefulSet.ObjectMeta.Annotations
+	// a copy: the StatefulSet is the informer cache's object
+	currentAnnotations := map[string]string{}
+	for k, v := range existingStatefulSet.ObjectMeta.Annotations {
+		currentAnnotations[k] = v
+	}
 	delete(expectedAnnotations, corev1.LastAppliedConfigAnnotation)
 	delete(currentAnnotations, corev1.LastAppliedConfigAnnotation)
 	if !equality.Semantic.DeepEqual(expectedAnnotations, currentAnnotations) {

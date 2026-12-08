@@ -254,9 +254,11 @@ pod that restarts gets it again, whatever the sources hold by then.
   the values already applied for the waiting change; the change keeps waiting
   under a new hash.
 - **A Secret change that gives no configuration** (the root password removed, a
-  referenced key deleted) is reported in `status.configuration.message` and the
-  event `ConfigurationInvalid`; the applied configuration stays. A **Tenant**
-  change that gives none stops the tenant's sync until it is fixed.
+  referenced key deleted, the configuration Secret itself deleted) is reported in
+  `status.configuration.message` and the event `ConfigurationInvalid`; the applied
+  configuration stays, the servers keep running with it, and a pod that restarts
+  gets it again. A **Tenant** change that gives none stops the tenant's sync until
+  it is fixed.
 
 The Operator talks to the servers with the root credentials they run, so a
 rotated root password does not lock it out while the change waits.

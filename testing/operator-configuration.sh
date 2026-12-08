@@ -23,6 +23,8 @@
 #   - a Tenant change made meanwhile applies at once, every server at once,
 #     with the old root password held;
 #   - the confirmation by the pending hash applies the new password;
+#   - the configuration Secret deleted: the applied configuration is held and
+#     the status says what is missing, until the Secret is back;
 #   - rendered Secrets nothing uses any more are deleted.
 # This script requires: kubectl, kind, jq.
 
@@ -118,7 +120,7 @@ function pods_mount() {
 }
 
 function main() {
-  local first second pending before after body
+  local first second pending before after body saved i
 
   destroy_kind
   setup_kind
@@ -201,6 +203,32 @@ function main() {
   fi
   pods_mount "${tenant}-config-${pending}" || die "not every pod mounts ${tenant}-config-${pending}"
   check_tenant_status "$namespace" "$tenant"
+
+  echo "* The configuration Secret deleted: the applied configuration is held, and reported"
+  before=$(pods_uids)
+  saved=$(mktemp)
+  kubectl -n "$namespace" get secret "$config_secret" -o json |
+    jq 'del(.metadata.resourceVersion, .metadata.uid, .metadata.creationTimestamp, .metadata.managedFields)' >"$saved"
+  try kubectl -n "$namespace" delete secret "$config_secret"
+  wait_configuration_message "$namespace" "$tenant" "$config_secret"
+  [[ $(applied) == "$pending" ]] || die "the applied configuration changed: $(tenant_status configuration)"
+  after=$(pods_uids)
+  if [[ $before != "$after" ]]; then
+    diff <(echo "$before") <(echo "$after") || true
+    die "pods were replaced when the configuration Secret was deleted"
+  fi
+  try kubectl apply -f "$saved"
+  rm -f "$saved"
+  for i in $(seq 1 60); do
+    if [[ $(tenant_status configuration | jq -r '.message // ""') == "" ]]; then
+      break
+    fi
+    if [[ $i -eq 60 ]]; then
+      die "status.configuration.message not cleared: $(tenant_status configuration)"
+    fi
+    sleep 2
+  done
+  [[ $(tenant_status configuration | jq -r '.pending // ""') == "" ]] || die "pending after the Secret came back unchanged: $(tenant_status configuration)"
 
   echo "* Rendered Secrets nothing uses are deleted"
   for i in $(seq 1 60); do

@@ -253,6 +253,12 @@ function main() {
   kubectl -n "$namespace" get statefulsets -l "$tenant_selector" -o jsonpath='{.items[*].spec.updateStrategy.type}' |
     grep -qx 'RollingUpdate RollingUpdate' || die "the StatefulSets did not go back to RollingUpdate"
   check_tenant_status "$namespace" "$tenant"
+  # The restart target is removed with the strategy: left there, the Operator
+  # would update the StatefulSets in every sync.
+  if kubectl -n "$namespace" get statefulsets -l "$tenant_selector" \
+    -o jsonpath='{range .items[*]}{.metadata.annotations.v1\.min\.io/restart-target}{"\n"}{end}' | grep -q .; then
+    die "a StatefulSet still carries v1.min.io/restart-target"
+  fi
 
   echo "* RollingUpdate path: an image change tries MinIO's in-place update first"
   try kubectl -n "$namespace" patch tenant "$tenant" --type=merge \

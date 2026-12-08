@@ -1401,6 +1401,11 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 
 			newStatefulSet.Spec.Template = expectedStatefulSet.Spec.Template
 			newStatefulSet.Spec.UpdateStrategy = expectedStatefulSet.Spec.UpdateStrategy
+			// The target of an Operator-driven restart means nothing here.
+			// Left on the StatefulSet of a tenant that moved to
+			// v1.min.io/restarts: statefulset, it made this comparison fail,
+			// and this update repeat, in every sync.
+			delete(newStatefulSet.Annotations, miniov2.RestartTargetAnnotation)
 
 			if existingStatefulSet.Spec.Template.ObjectMeta.Labels == nil {
 				newStatefulSet.Spec.Template.ObjectMeta.Labels = make(map[string]string)

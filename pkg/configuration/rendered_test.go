@@ -83,8 +83,16 @@ func TestCollectSources(t *testing.T) {
 		t.Errorf("%d Secret reads, want 3 (each Secret once)", calls)
 	}
 
-	if _, err := CollectSources(tenant, fakeSecrets(&calls, oidc)); err == nil {
-		t.Error("no error without the configuration Secret")
+	// a configuration Secret that does not exist is recorded, not an error
+	missing, err := CollectSources(tenant, fakeSecrets(&calls, oidc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !missing.ConfigurationMissing || missing.Configuration != "t1-env" || missing.ConfigEnv != "" {
+		t.Errorf("CollectSources() without the configuration Secret = %+v", missing)
+	}
+	if _, err := Render(tenant, missing); err == nil || !strings.Contains(err.Error(), "t1-env") {
+		t.Errorf("Render() without the configuration Secret: error %v, want one that names it", err)
 	}
 	unreadable := renderTenant(secretRef("MINIO_Y", "unreadable", "y", true))
 	if _, err := CollectSources(unreadable, fakeSecrets(&calls, configSecret("t1-env", rootEnv))); !errors.Is(err, errUnreadable) {
@@ -119,6 +127,15 @@ func TestHold(t *testing.T) {
 	}
 	if got := Hold(nil, fresh); !reflect.DeepEqual(got, fresh) {
 		t.Errorf("Hold(nil) = %+v, want fresh", got)
+	}
+
+	// the configuration Secret is gone: its applied content is held
+	gone := Sources{Configuration: "t1-env", ConfigurationMissing: true, Values: fresh.Values}
+	if got := Hold(applied, gone); got.ConfigurationMissing || got.ConfigEnv != "old" {
+		t.Errorf("Hold() with the configuration Secret gone = %+v, want the applied content", got)
+	}
+	if got := Hold(nil, gone); !got.ConfigurationMissing {
+		t.Errorf("Hold(nil) with the configuration Secret gone = %+v, want it missing", got)
 	}
 }
 
@@ -196,6 +213,7 @@ func TestDecide(t *testing.T) {
 	comment.ConfigEnv = "# a comment\n" + applied.ConfigEnv
 	broken := sources("two", "a", nil)
 	broken.Values["oidc/client-secret"] = nil
+	deleted := Sources{Configuration: "t1-env", ConfigurationMissing: true, Values: applied.Values}
 
 	tests := []struct {
 		name        string
@@ -218,6 +236,8 @@ func TestDecide(t *testing.T) {
 		{name: "optional Secret created later: held, pending", tenant: base, applied: &applied, fresh: sources("one", "a", str("x")), want: applied, wantPending: func() *Sources { s := sources("one", "a", str("x")); return &s }()},
 		{name: "a comment only: same configuration, nothing pending", tenant: base, applied: &applied, fresh: comment, want: comment},
 		{name: "rotation leaves a required value out: held, reported", tenant: base, applied: &applied, fresh: broken, want: applied, pendingErr: true},
+		{name: "configuration Secret deleted: held, reported", tenant: base, applied: &applied, fresh: deleted, want: applied, pendingErr: true},
+		{name: "configuration Secret deleted, a Tenant change: applied with the held content", tenant: withLiteral, applied: &applied, fresh: deleted, want: applied, pendingErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -246,6 +266,9 @@ func TestDecide(t *testing.T) {
 
 	if _, err := Decide(base, nil, broken, ""); err == nil {
 		t.Error("first render of a broken configuration: no error")
+	}
+	if _, err := Decide(base, nil, deleted, ""); err == nil {
+		t.Error("first render without the configuration Secret: no error")
 	}
 	noRoot := applied
 	noRoot.ConfigEnv = ""
