@@ -54,15 +54,20 @@ The commands need `kubectl` with access to all namespaces, and `jq`. None of the
 prints a secret value. The Operator's namespace is `minio-operator` here, the
 default of both the chart and the manifests; change it if yours differs.
 
-### 1.1 `spec.env`: values the fork's sidecar refuses
+### 1.1 `spec.env`: values the fork does not render
 
 The upstream sidecar wrote an empty value for every `valueFrom`. The fork's
-init container `validate-arguments` resolves `valueFrom.secretKeyRef` and **stops
-the pod** (`Init:Error`) when the Secret or the key does not exist (unless the
-reference is `optional: true`: then the variable is left out), for any other
-`valueFrom` (`configMapKeyRef`, `fieldRef`, `resourceFieldRef`), and for a value
-with a line break, which `config.env` cannot carry ([note
-01](notes/01-sidecar-env-valuefrom.md)).
+Operator resolves `valueFrom.secretKeyRef` when it renders `config.env`
+([note 27](notes/27-rendered-configuration-applied.md)) and **renders nothing**
+when the Secret or the key does not exist (unless the reference is `optional:
+true`: then the variable is left out), for any other `valueFrom`
+(`configMapKeyRef`, `fieldRef`, `resourceFieldRef`), and for a value with a line
+break, which `config.env` cannot carry ([note
+01](notes/01-sidecar-env-valuefrom.md)). A tenant taken over in that state is left
+as it is: its pods keep running with the upstream sidecar, the Operator reports
+the reason (`status.configuration.message`, event `ConfigurationInvalid`) and does
+nothing else for it until the entry is fixed. (Up to `v7.1.1-aursu.7` the pods
+were replaced and stopped in `Init:Error`.)
 
 Sources other than `secretKeyRef`, and plain values with a line break:
 
@@ -199,9 +204,13 @@ kubectl get nodes
 - **Nodes.** The chart's Operator pods have a required anti-affinity by node; a
   rolling update of the Operator needs one more schedulable node than replicas
   ([install.md](install.md), "Requirements").
-- **CRDs.** The fork's CRDs are upstream `v7.1.1`'s with one more optional field
-  (`spec.pools[].terminationGracePeriodSeconds`): apply them over the old ones,
-  never delete them first. Deleting a CRD deletes every Tenant. With Argo CD, the
+- **CRDs.** The fork's CRDs are upstream `v7.1.1`'s with optional additions
+  (`spec.pools[].terminationGracePeriodSeconds`, and in the Tenant status
+  `restart` and `configuration`): apply them over the old ones, never delete them
+  first. With an older Tenant CRD the API server drops the two status fields:
+  the Operator then cannot tell an applied configuration from a new one, so a
+  change in a Secret is applied without confirmation, and `status.restart` shows
+  nothing. Deleting a CRD deletes every Tenant. With Argo CD, the
   Application must not carry `resources-finalizer.argocd.argoproj.io`
   ([install.md](install.md), "Deleting"):
   `kubectl -n argocd get application <name> -o jsonpath='{.metadata.finalizers}'`.
@@ -385,7 +394,7 @@ or configuration change stops at the first pod with it.
 
 | Symptom | Cause | What to do |
 |---|---|---|
-| Pod `Init:Error` / `Init:CrashLoopBackOff`; `kubectl -n <ns> logs <pod> -c validate-arguments` says `tenant env <NAME>: ...` | a `spec.env` reference 1.1 should have found | fix the Secret, the key or the entry; the kubelet retries the init container, nothing else to do |
+| The tenant's pods are not replaced; `status.configuration.message` says `tenant env <NAME>: ...`, event `ConfigurationInvalid` | a `spec.env` reference 1.1 should have found | fix the Secret, the key or the entry; the Operator renders the configuration about 10 s after a Secret change, at once after a Tenant change |
 | The StatefulSet stops at its first pod (`updatedReplicas` 1, the pod not Ready); its log: `Waiting for at least <n> remote servers with valid configuration` | a readiness or startup probe on `/minio/health/cluster` (1.3) | remove the probe from the Tenant, then delete the tenant's remaining old pods at once ([install.md](install.md), "Servers that restart") |
 | `status.restart.phase` stays `Blocked` | `blockedBy`: `TenantNotHealthy`, `KESNotReady` or `OrderedReadyWithProbe` | `status.restart.message` names it; fix that (1.3 for the probe), the restart goes on by itself |
 | `status.configuration.message` set, event `ConfigurationInvalid` | the Tenant or a Secret gives no configuration: a missing Secret or key, no root user or password | fix the Secret or the Tenant; a Secret change that waits is listed in `status.configuration.pending` |
