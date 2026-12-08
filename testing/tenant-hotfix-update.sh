@@ -118,6 +118,24 @@ function install_tenant_with_image() {
 	try kubectl apply -f tenant-lite.yaml
 }
 
+# The fork's images carry no minio.minisig: the Operator must skip MinIO's
+# in-place update and say so, instead of failing on the missing file
+# (fork note 23).
+function check_inplace_update_skipped() {
+  echo "Checking that the in-place update was skipped"
+  local waited=0
+  until kubectl -n $namespace get events --field-selector reason=InPlaceUpdateSkipped -o name | grep -q .; do
+    if [ "$waited" -ge 120 ]; then
+      echo "No InPlaceUpdateSkipped event on the tenant after ${waited}s"
+      kubectl -n $namespace get events --sort-by=.lastTimestamp | tail -n 30
+      try false
+    fi
+    sleep 5
+    waited=$((waited + 5))
+  done
+  echo "Event InPlaceUpdateSkipped found"
+}
+
 function main() {
   announce_test
 
@@ -140,6 +158,8 @@ function main() {
   install_tenant_with_image "$hotfix_version"
   
   check_tenant_status tenant-lite myminio
+
+  check_inplace_update_skipped
 
   download_dummy_data
 
