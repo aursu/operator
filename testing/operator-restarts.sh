@@ -209,9 +209,22 @@ function main() {
     diff <(echo "$before") <(echo "$after") || true
     die "pods were replaced for an image that was never applied"
   fi
-  if kubectl -n "$namespace" get pods -l v1.min.io/prepull -o name | grep -q .; then
-    die "pre-pull pods left behind"
+  # Deleted with the default grace period: they may still be terminating,
+  # but each must already carry a deletion timestamp, and go within 60 s.
+  if kubectl -n "$namespace" get pods -l v1.min.io/prepull \
+    -o jsonpath='{range .items[*]}{.metadata.name}={.metadata.deletionTimestamp}{"\n"}{end}' | grep -q '=$'; then
+    die "pre-pull pods left behind, not deleted"
   fi
+  local i
+  for i in $(seq 1 60); do
+    if ! kubectl -n "$namespace" get pods -l v1.min.io/prepull -o name | grep -q .; then
+      break
+    fi
+    if [[ $i -eq 60 ]]; then
+      die "pre-pull pods still there 60 s after the restart was Done"
+    fi
+    sleep 1
+  done
 
   echo "* ServersImage: the same binary by digest, every pod at once"
   remember_target
