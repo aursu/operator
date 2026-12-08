@@ -5664,6 +5664,18 @@ spec:
                         type: array
                     type: object
                 type: object
+              configuration:
+                properties:
+                  applied:
+                    type: string
+                  message:
+                    type: string
+                  pending:
+                    type: string
+                  pendingSince:
+                    format: date-time
+                    type: string
+                type: object
               currentState:
                 type: string
               drivesHealing:

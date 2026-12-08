@@ -80,6 +80,16 @@ const RestartsStatefulSet = "statefulset"
 // StatefulSet and on each pod brought to it.
 const RestartTargetAnnotation = "v1.min.io/restart-target"
 
+// ApplyConfigurationAnnotation on a Tenant confirms a change of the
+// tenant's Secrets: its value is the hash of the configuration that change
+// gives, as status.configuration.pending reports it. Any other value applies
+// nothing (fork note 26).
+const ApplyConfigurationAnnotation = "v1.min.io/apply-configuration"
+
+// RenderedConfigurationLabel marks a Secret that carries a configuration the
+// Operator rendered for a tenant; its value is the configuration's hash.
+const RenderedConfigurationLabel = "v1.min.io/rendered-configuration"
+
 // MinIOPort specifies the default Tenant port number.
 const MinIOPort = 9000
 

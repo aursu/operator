@@ -42,6 +42,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &miniominiov2.CertificateConfigApplyConfiguration{}
 	case v2.SchemeGroupVersion.WithKind("CertificateStatus"):
 		return &miniominiov2.CertificateStatusApplyConfiguration{}
+	case v2.SchemeGroupVersion.WithKind("ConfigurationStatus"):
+		return &miniominiov2.ConfigurationStatusApplyConfiguration{}
 	case v2.SchemeGroupVersion.WithKind("CustomCertificateConfig"):
 		return &miniominiov2.CustomCertificateConfigApplyConfiguration{}
 	case v2.SchemeGroupVersion.WithKind("CustomCertificates"):
