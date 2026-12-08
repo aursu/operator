@@ -31,6 +31,9 @@ type PodState struct {
 	Pod *corev1.Pod
 	// Revision is the pod's own ControllerRevision name.
 	Revision string
+	// Template is the pod template of Revision; nil when the revision is
+	// gone.
+	Template *corev1.PodTemplateSpec
 	// Class is the class of the change from the pod's revision to the
 	// target. ClassNone: the pod is up to date.
 	Class Class
@@ -64,6 +67,7 @@ func ClassifyPool(pods []*corev1.Pod, revisions map[string]*appsv1.ControllerRev
 		state := PodState{
 			Pod:      pod,
 			Revision: name,
+			Template: template,
 			Class:    Classify(template, target),
 		}
 		state.Unstartable, state.Reason = Unstartable(pod, limits, now)

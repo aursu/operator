@@ -1,0 +1,894 @@
+// This file is part of MinIO Operator
+// Copyright (c) 2026 MinIO, Inc.
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU Affero General Public License for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+package controller
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/minio/madmin-go/v3"
+	miniov1 "github.com/minio/operator/pkg/apis/minio.min.io/v1"
+	miniov2 "github.com/minio/operator/pkg/apis/minio.min.io/v2"
+	"github.com/minio/operator/pkg/restarts"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/cache"
+)
+
+// Operator-driven restarts (fork note 22). The pool StatefulSets are on
+// OnDelete: they create missing pods from their update revision and never
+// replace a pod. Each sync of a tenant derives where it stands from the pods'
+// own revisions, the target recorded on the StatefulSets and the tenant
+// status, so an Operator restart resumes where it stopped.
+
+const (
+	// StatusRestartingPods is the tenant state while the Operator brings the
+	// pods to a new template.
+	StatusRestartingPods = "Restarting MinIO Pods"
+
+	// prePullLabel marks the short-lived pods that pull a new image on a
+	// node before the restart; its value is the tenant name. They carry no
+	// tenant label, so Services, the health check and the budgets do not
+	// count them.
+	prePullLabel = "v1.min.io/prepull"
+
+	restartBlockedRequeue    = 30 * time.Second
+	restartFailedRequeue     = 60 * time.Second
+	restartProgressRequeue   = 2 * time.Second
+	restartStorageInfoWindow = 10 * time.Second
+)
+
+// restartPool is one pool of a tenant as the sync sees it.
+type restartPool struct {
+	pool *miniov2.Pool
+	// expected is the StatefulSet as NewPool builds it from the Tenant.
+	expected *appsv1.StatefulSet
+	// live is the StatefulSet from the informer cache.
+	live *appsv1.StatefulSet
+}
+
+// restartView is what one sync knows about a tenant's restart.
+type restartView struct {
+	target string
+	// candidate is the StatefulSet to write per pool, desired its dry-run
+	// result.
+	candidate map[string]*appsv1.StatefulSet
+	desired   map[string]*appsv1.StatefulSet
+	// live are the pool StatefulSets from the informer cache.
+	live map[string]*appsv1.StatefulSet
+	// written: every pool StatefulSet already has the desired template, the
+	// strategy OnDelete and the target annotation.
+	written bool
+	states  []restarts.PodState
+	class   restarts.Class
+}
+
+// syncRestarts brings the pods of a tenant whose restarts the Operator owns to
+// the template the Tenant asks for. A non-zero requeue means the restart is
+// not finished, or waits: the caller returns and syncs the tenant again
+// later. Zero means every pod runs the target, and the sync goes on.
+func (c *Controller) syncRestarts(ctx context.Context, tenant *miniov2.Tenant, pools []restartPool, adminClnt *madmin.AdminClient) (time.Duration, error) {
+	key := tenant.Namespace + "/" + tenant.Name
+	if !c.restartExpectations.Satisfied(key) {
+		// pods just deleted are still in the informer cache
+		return time.Second, nil
+	}
+
+	view, err := c.restartView(ctx, pools)
+	if err != nil {
+		return 0, err
+	}
+	status := tenant.Status.Restart
+	sameTarget := status != nil && status.Target == view.target
+	if status != nil && status.Phase == miniov2.RestartPhasePrePulling && !sameTarget {
+		// the change was replaced before it was applied
+		if err := c.deletePrePullPods(ctx, tenant); err != nil {
+			return 0, err
+		}
+	}
+
+	if view.written && view.class == restarts.ClassNone {
+		if err := c.relabelPods(ctx, view); err != nil {
+			return 0, err
+		}
+		if !podsReady(view, pools) {
+			// nothing to restart; Done once every pod is back
+			return 0, nil
+		}
+		if !sameTarget || status.Phase != miniov2.RestartPhaseDone {
+			if sameTarget && status.Phase == miniov2.RestartPhaseApplying {
+				c.recorder.Event(tenant, corev1.EventTypeNormal, "RestartDone",
+					fmt.Sprintf("Every pod runs the target %s", view.target))
+			}
+			if _, err := c.setRestartStatus(ctx, tenant, view, miniov2.RestartPhaseDone, nil, ""); err != nil {
+				return 0, err
+			}
+		}
+		return 0, nil
+	}
+
+	blockers := c.restartPreconditions(tenant, pools, view.class).Check()
+	broken := brokenPods(view.states)
+
+	if !view.written {
+		if sameTarget && status.Phase == miniov2.RestartPhasePrePulling {
+			done, message, err := c.prePullDone(ctx, tenant, view.target)
+			if err != nil {
+				return 0, err
+			}
+			if !done {
+				if message != status.Message {
+					if _, err := c.setRestartStatus(ctx, tenant, view, miniov2.RestartPhasePrePulling, nil, message); err != nil {
+						return 0, err
+					}
+				}
+				return restartProgressRequeue, nil
+			}
+		} else {
+			if len(blockers) > 0 && len(broken) == 0 {
+				return c.restartBlocked(ctx, tenant, view, blockers)
+			}
+			if err := c.validateRestart(ctx, view); err != nil {
+				msg := fmt.Sprintf("The new pod template is not accepted: %v", err)
+				c.recorder.Event(tenant, corev1.EventTypeWarning, "RestartValidationFailed", msg)
+				if _, err := c.setRestartStatus(ctx, tenant, view, miniov2.RestartPhaseFailed, nil, msg); err != nil {
+					return 0, err
+				}
+				return restartFailedRequeue, nil
+			}
+			if image, nodes := prePullNeeded(view); len(nodes) > 0 {
+				if err := c.createPrePullPods(ctx, tenant, view, image, nodes); err != nil {
+					return 0, err
+				}
+				c.recorder.Event(tenant, corev1.EventTypeNormal, "RestartPrePulling",
+					fmt.Sprintf("Pulling %s on %d nodes before the restart to %s", image, len(nodes), view.target))
+				if _, err := c.setRestartStatus(ctx, tenant, view, miniov2.RestartPhasePrePulling, nil, ""); err != nil {
+					return 0, err
+				}
+				return restartProgressRequeue, nil
+			}
+		}
+		if err := c.writePoolTemplates(ctx, view); err != nil {
+			return 0, err
+		}
+		if err := c.deletePrePullPods(ctx, tenant); err != nil {
+			return 0, err
+		}
+		c.recorder.Event(tenant, corev1.EventTypeNormal, "RestartStarted",
+			fmt.Sprintf("Pod templates written, target %s, class %s", view.target, view.class))
+		phase := miniov2.RestartPhaseApplying
+		names, message := blockerList(blockers)
+		if len(blockers) > 0 {
+			phase = miniov2.RestartPhaseBlocked
+		}
+		if _, err := c.setRestartStatus(ctx, tenant, view, phase, names, message); err != nil {
+			return 0, err
+		}
+		return time.Second, nil
+	}
+
+	// The templates are written. Wait for the StatefulSet controller to
+	// see them before its update revision counts.
+	for _, p := range pools {
+		if p.live.Status.ObservedGeneration != p.live.Generation {
+			return time.Second, nil
+		}
+	}
+
+	// Pods that cannot start on their revision are replaced at once, even
+	// when the tenant is not healthy.
+	if len(broken) > 0 {
+		for _, s := range broken {
+			if err := c.deleteRestartPod(ctx, key, s.Pod); err != nil {
+				return 0, err
+			}
+			c.recorder.Event(tenant, corev1.EventTypeNormal, "RestartReplacedBrokenPod",
+				fmt.Sprintf("Pod %s could not start on its revision (%s): replaced", s.Pod.Name, s.Reason))
+		}
+		return time.Second, nil
+	}
+
+	// A voluntary restart starts only when the preconditions hold. Once it
+	// runs for this target they are not checked again: the restart itself
+	// makes the tenant unhealthy for a while.
+	if !sameTarget || status.Phase != miniov2.RestartPhaseApplying {
+		if len(blockers) > 0 {
+			return c.restartBlocked(ctx, tenant, view, blockers)
+		}
+	}
+	t, err := c.updateTenantStatus(ctx, tenant, StatusRestartingPods, tenant.Status.AvailableReplicas)
+	if err != nil {
+		return 0, err
+	}
+	if t != tenant {
+		*tenant = *t
+	}
+	message := ""
+	switch {
+	case view.class >= restarts.ClassServersImage:
+		// Something MinIO compares between servers at start-up: every server
+		// at once (until the in-place image patch, also for an image only).
+		for _, s := range outdated(view.states) {
+			if err := c.deleteRestartPod(ctx, key, s.Pod); err != nil {
+				return 0, err
+			}
+		}
+		c.recorder.Event(tenant, corev1.EventTypeNormal, "RestartServers",
+			fmt.Sprintf("Every outdated pod deleted at once (class %s, target %s)", view.class, view.target))
+	case view.class >= restarts.ClassSidecar:
+		// One pod at a time; the first one is the canary.
+		var next *corev1.Pod
+		next, message = c.nextTemplatePod(ctx, view, pools, adminClnt)
+		if next != nil {
+			if err := c.deleteRestartPod(ctx, key, next); err != nil {
+				return 0, err
+			}
+			c.recorder.Event(tenant, corev1.EventTypeNormal, "RestartPod",
+				fmt.Sprintf("Pod %s deleted for the target %s (class %s)", next.Name, view.target, view.class))
+		}
+	case view.class == restarts.ClassMetadata:
+		if err := c.patchPodMetadata(ctx, view); err != nil {
+			return 0, err
+		}
+	}
+	if _, err := c.setRestartStatus(ctx, tenant, view, miniov2.RestartPhaseApplying, nil, message); err != nil {
+		return 0, err
+	}
+	return restartProgressRequeue, nil
+}
+
+// restartView computes the desired templates, the target and every pod's
+// state.
+func (c *Controller) restartView(ctx context.Context, pools []restartPool) (*restartView, error) {
+	view := &restartView{
+		candidate: map[string]*appsv1.StatefulSet{},
+		desired:   map[string]*appsv1.StatefulSet{},
+		live:      map[string]*appsv1.StatefulSet{},
+		written:   true,
+	}
+	templates := map[string]*corev1.PodTemplateSpec{}
+	for _, p := range pools {
+		candidate := candidateStatefulSet(p.live, p.expected)
+		desired, err := restarts.DesiredStatefulSet(ctx, c.kubeClientSet, candidate)
+		if err != nil {
+			return nil, fmt.Errorf("dry-run update of StatefulSet %s/%s: %w", p.live.Namespace, p.live.Name, err)
+		}
+		view.candidate[p.live.Name] = candidate
+		view.live[p.live.Name] = p.live
+		view.desired[p.live.Name] = desired
+		templates[p.live.Name] = &desired.Spec.Template
+	}
+	target, err := restarts.TargetHash(templates)
+	if err != nil {
+		return nil, err
+	}
+	view.target = target
+	for _, p := range pools {
+		if !equality.Semantic.DeepEqual(p.live.Spec.Template, view.desired[p.live.Name].Spec.Template) ||
+			p.live.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType ||
+			p.live.Annotations[miniov2.RestartTargetAnnotation] != target {
+			view.written = false
+		}
+		pods, err := c.poolPods(p.live)
+		if err != nil {
+			return nil, err
+		}
+		revisions, err := c.poolRevisions(ctx, p.live)
+		if err != nil {
+			return nil, err
+		}
+		states, err := restarts.ClassifyPool(pods, revisions, templates[p.live.Name], restarts.DefaultLimits, time.Now())
+		if err != nil {
+			return nil, err
+		}
+		view.states = append(view.states, states...)
+	}
+	view.class = restarts.TenantClass(view.states)
+	return view, nil
+}
+
+// candidateStatefulSet is the live StatefulSet with the template the Tenant
+// asks for and the strategy OnDelete. Only the template and the strategy
+// change, as in the RollingUpdate path; the zone label of a legacy pool is
+// carried over.
+func candidateStatefulSet(live, expected *appsv1.StatefulSet) *appsv1.StatefulSet {
+	candidate := live.DeepCopy()
+	candidate.Spec.Template = *expected.Spec.Template.DeepCopy()
+	candidate.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
+	if val, ok := live.Spec.Template.Labels[miniov1.ZoneLabel]; ok {
+		if candidate.Spec.Template.Labels == nil {
+			candidate.Spec.Template.Labels = map[string]string{}
+		}
+		candidate.Spec.Template.Labels[miniov1.ZoneLabel] = val
+	}
+	return candidate
+}
+
+// poolPods returns the pods of a pool StatefulSet from the pod informer.
+func (c *Controller) poolPods(ss *appsv1.StatefulSet) ([]*corev1.Pod, error) {
+	selector, err := metav1.LabelSelectorAsSelector(ss.Spec.Selector)
+	if err != nil {
+		return nil, err
+	}
+	objs, err := c.podInformer.GetIndexer().ByIndex(cache.NamespaceIndex, ss.Namespace)
+	if err != nil {
+		return nil, err
+	}
+	var pods []*corev1.Pod
+	for _, obj := range objs {
+		pod, ok := obj.(*corev1.Pod)
+		if !ok || !selector.Matches(labels.Set(pod.Labels)) || !metav1.IsControlledBy(pod, ss) {
+			continue
+		}
+		pods = append(pods, pod)
+	}
+	return pods, nil
+}
+
+// poolRevisions returns the ControllerRevisions of a pool StatefulSet by name.
+func (c *Controller) poolRevisions(ctx context.Context, ss *appsv1.StatefulSet) (map[string]*appsv1.ControllerRevision, error) {
+	selector, err := metav1.LabelSelectorAsSelector(ss.Spec.Selector)
+	if err != nil {
+		return nil, err
+	}
+	list, err := c.kubeClientSet.AppsV1().ControllerRevisions(ss.Namespace).List(ctx, metav1.ListOptions{LabelSelector: selector.String()})
+	if err != nil {
+		return nil, err
+	}
+	revisions := map[string]*appsv1.ControllerRevision{}
+	for i := range list.Items {
+		if metav1.IsControlledBy(&list.Items[i], ss) {
+			revisions[list.Items[i].Name] = &list.Items[i]
+		}
+	}
+	return revisions, nil
+}
+
+// restartPreconditions gathers what a voluntary restart depends on.
+func (c *Controller) restartPreconditions(tenant *miniov2.Tenant, pools []restartPool, class restarts.Class) restarts.Preconditions {
+	p := restarts.Preconditions{Class: class, Health: tenant.Status.HealthStatus}
+	for _, pool := range pools {
+		p.Pools = append(p.Pools, pool.live)
+	}
+	if tenant.HasKESEnabled() {
+		kes, err := c.statefulSetLister.StatefulSets(tenant.Namespace).Get(tenant.KESStatefulSetName())
+		if err != nil {
+			// not there yet: not ready
+			kes = &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: tenant.KESStatefulSetName(), Generation: 1}}
+		}
+		p.KES = kes
+	}
+	return p
+}
+
+// restartBlocked records the blockers and waits.
+func (c *Controller) restartBlocked(ctx context.Context, tenant *miniov2.Tenant, view *restartView, blockers map[restarts.Blocker]string) (time.Duration, error) {
+	status := tenant.Status.Restart
+	names, message := blockerList(blockers)
+	if status == nil || status.Target != view.target || status.Phase != miniov2.RestartPhaseBlocked || status.Message != message {
+		c.recorder.Event(tenant, corev1.EventTypeWarning, "RestartBlocked",
+			fmt.Sprintf("Restart to %s (class %s) waits: %s", view.target, view.class, message))
+	}
+	if _, err := c.setRestartStatus(ctx, tenant, view, miniov2.RestartPhaseBlocked, names, message); err != nil {
+		return 0, err
+	}
+	return restartBlockedRequeue, nil
+}
+
+func blockerList(blockers map[restarts.Blocker]string) ([]string, string) {
+	names := make([]string, 0, len(blockers))
+	for b := range blockers {
+		names = append(names, string(b))
+	}
+	sort.Strings(names)
+	details := make([]string, 0, len(names))
+	for _, name := range names {
+		details = append(details, blockers[restarts.Blocker(name)])
+	}
+	return names, strings.Join(details, "; ")
+}
+
+// setRestartStatus writes status.restart when it changed.
+func (c *Controller) setRestartStatus(ctx context.Context, tenant *miniov2.Tenant, view *restartView, phase miniov2.RestartPhase, blockedBy []string, message string) (*miniov2.Tenant, error) {
+	rs := &miniov2.RestartStatus{
+		Target:    view.target,
+		Class:     view.class.String(),
+		Phase:     phase,
+		PodsTotal: int32(len(view.states)),
+		BlockedBy: blockedBy,
+		Message:   message,
+	}
+	for _, s := range view.states {
+		if s.Class == restarts.ClassNone {
+			rs.PodsUpdated++
+		}
+	}
+	if old := tenant.Status.Restart; old != nil && old.Target == view.target && old.StartedAt != nil {
+		rs.StartedAt = old.StartedAt
+	} else {
+		now := metav1.Now()
+		rs.StartedAt = &now
+	}
+	if equality.Semantic.DeepEqual(tenant.Status.Restart, rs) {
+		return tenant, nil
+	}
+	base := tenant
+	for attempt := 0; ; attempt++ {
+		update := base.DeepCopy()
+		update.Spec = miniov2.TenantSpec{}
+		update.Status.Restart = rs
+		t, err := c.minioClientSet.MinioV2().Tenants(base.Namespace).UpdateStatus(ctx, update, metav1.UpdateOptions{})
+		if err == nil {
+			t.EnsureDefaults()
+			*tenant = *t
+			return tenant, nil
+		}
+		if !k8serrors.IsConflict(err) || attempt > 0 {
+			return tenant, err
+		}
+		if base, err = c.minioClientSet.MinioV2().Tenants(tenant.Namespace).Get(ctx, tenant.Name, metav1.GetOptions{}); err != nil {
+			return tenant, err
+		}
+	}
+}
+
+// validateRestart asks the API server, without writing, whether a pod from
+// each new template would be accepted: Pod Security, quotas, webhooks.
+func (c *Controller) validateRestart(ctx context.Context, view *restartView) error {
+	for _, name := range sortedNames(view.desired) {
+		pod := checkPod(view.desired[name])
+		if _, err := c.kubeClientSet.CoreV1().Pods(pod.Namespace).Create(ctx, pod, metav1.CreateOptions{
+			DryRun: []string{metav1.DryRunAll},
+		}); err != nil {
+			return fmt.Errorf("pool StatefulSet %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// checkPod is the pod the StatefulSet would create as its first replica,
+// for a dry-run create: the template with the volumes of the claim
+// templates bound to the claims of replica 0.
+func checkPod(ss *appsv1.StatefulSet) *corev1.Pod {
+	template := ss.Spec.Template.DeepCopy()
+	pod := &corev1.Pod{
+		ObjectMeta: template.ObjectMeta,
+		Spec:       template.Spec,
+	}
+	pod.Namespace = ss.Namespace
+	// replica 0 exists: a name of its own, never stored (dry-run)
+	pod.Name = ss.Name + "-restart-check"
+	pod.Spec.Hostname = ss.Name + "-0"
+	pod.Spec.Subdomain = ss.Spec.ServiceName
+	for _, claim := range ss.Spec.VolumeClaimTemplates {
+		pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{
+			Name: claim.Name,
+			VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
+				ClaimName: claim.Name + "-" + ss.Name + "-0",
+			}},
+		})
+	}
+	return pod
+}
+
+// prePullNeeded returns the new MinIO image and the nodes it must be pulled
+// on before the restart: the nodes of the outdated pods whose revision runs
+// another image. None when the pull policy is Never.
+func prePullNeeded(view *restartView) (string, []string) {
+	var image string
+	var policy corev1.PullPolicy
+	for _, name := range sortedNames(view.desired) {
+		for _, ctr := range view.desired[name].Spec.Template.Spec.Containers {
+			if ctr.Name == miniov2.MinIOServerName {
+				image, policy = ctr.Image, ctr.ImagePullPolicy
+			}
+		}
+		break
+	}
+	if image == "" || policy == corev1.PullNever {
+		return "", nil
+	}
+	nodes := map[string]bool{}
+	for _, s := range view.states {
+		if s.Class == restarts.ClassNone || s.Pod.Spec.NodeName == "" {
+			continue
+		}
+		if minioImage(s.Template) != image {
+			nodes[s.Pod.Spec.NodeName] = true
+		}
+	}
+	names := make([]string, 0, len(nodes))
+	for node := range nodes {
+		names = append(names, node)
+	}
+	sort.Strings(names)
+	return image, names
+}
+
+func minioImage(template *corev1.PodTemplateSpec) string {
+	if template == nil {
+		return ""
+	}
+	for _, ctr := range template.Spec.Containers {
+		if ctr.Name == miniov2.MinIOServerName {
+			return ctr.Image
+		}
+	}
+	return ""
+}
+
+// prePullPod is a pod that pulls image on node and exits.
+func prePullPod(tenant *miniov2.Tenant, template *corev1.PodTemplateSpec, target, image, node string, index int) *corev1.Pod {
+	limits := corev1.ResourceList{
+		corev1.ResourceCPU:    resource.MustParse("100m"),
+		corev1.ResourceMemory: resource.MustParse("128Mi"),
+	}
+	var securityContext *corev1.SecurityContext
+	for _, ctr := range template.Spec.Containers {
+		if ctr.Name == miniov2.MinIOServerName && ctr.SecurityContext != nil {
+			securityContext = ctr.SecurityContext.DeepCopy()
+		}
+	}
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      fmt.Sprintf("%s-prepull-%s-%d", tenant.Name, target[:8], index),
+			Namespace: tenant.Namespace,
+			Labels: map[string]string{
+				prePullLabel:                    tenant.Name,
+				miniov2.RestartTargetAnnotation: target,
+			},
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(tenant, schema.GroupVersionKind{
+				Group:   miniov2.SchemeGroupVersion.Group,
+				Version: miniov2.SchemeGroupVersion.Version,
+				Kind:    miniov2.MinIOCRDResourceKind,
+			})},
+		},
+		Spec: corev1.PodSpec{
+			NodeName:                     node,
+			RestartPolicy:                corev1.RestartPolicyNever,
+			ImagePullSecrets:             template.Spec.ImagePullSecrets,
+			SecurityContext:              template.Spec.SecurityContext.DeepCopy(),
+			ServiceAccountName:           template.Spec.ServiceAccountName,
+			AutomountServiceAccountToken: new(bool),
+			// the node already runs a server of the tenant
+			Tolerations: []corev1.Toleration{{Operator: corev1.TolerationOpExists}},
+			Containers: []corev1.Container{{
+				Name:            "pull",
+				Image:           image,
+				ImagePullPolicy: corev1.PullIfNotPresent,
+				Command:         []string{"minio"},
+				Args:            []string{"--version"},
+				SecurityContext: securityContext,
+				Resources:       corev1.ResourceRequirements{Requests: limits, Limits: limits},
+			}},
+		},
+	}
+}
+
+func (c *Controller) createPrePullPods(ctx context.Context, tenant *miniov2.Tenant, view *restartView, image string, nodes []string) error {
+	template := &view.desired[sortedNames(view.desired)[0]].Spec.Template
+	for i, node := range nodes {
+		pod := prePullPod(tenant, template, view.target, image, node, i)
+		if _, err := c.kubeClientSet.CoreV1().Pods(tenant.Namespace).Create(ctx, pod, metav1.CreateOptions{}); err != nil && !k8serrors.IsAlreadyExists(err) {
+			return fmt.Errorf("pre-pull pod %s: %w", pod.Name, err)
+		}
+	}
+	return nil
+}
+
+// prePullDone reports whether every pre-pull pod of target has pulled its
+// image: its container ran, whatever its exit code. While not, message names
+// the pods whose pull fails.
+func (c *Controller) prePullDone(ctx context.Context, tenant *miniov2.Tenant, target string) (bool, string, error) {
+	pods, err := c.kubeClientSet.CoreV1().Pods(tenant.Namespace).List(ctx, metav1.ListOptions{
+		LabelSelector: labels.Set{prePullLabel: tenant.Name, miniov2.RestartTargetAnnotation: target}.String(),
+	})
+	if err != nil {
+		return false, "", err
+	}
+	if len(pods.Items) == 0 {
+		// gone (deleted by hand): pull again
+		return false, "", c.clearRestartPhase(ctx, tenant)
+	}
+	done := true
+	var failing []string
+	for _, pod := range pods.Items {
+		pulled := false
+		for _, status := range pod.Status.ContainerStatuses {
+			if status.State.Terminated != nil || status.State.Running != nil {
+				pulled = true
+			}
+			if w := status.State.Waiting; w != nil && (w.Reason == "ErrImagePull" || w.Reason == "ImagePullBackOff" || w.Reason == "InvalidImageName") {
+				failing = append(failing, fmt.Sprintf("%s on %s: %s", pod.Name, pod.Spec.NodeName, w.Reason))
+			}
+		}
+		if !pulled {
+			done = false
+		}
+	}
+	sort.Strings(failing)
+	return done, strings.Join(failing, "; "), nil
+}
+
+// clearRestartPhase drops status.restart, so that the next sync starts over.
+func (c *Controller) clearRestartPhase(ctx context.Context, tenant *miniov2.Tenant) error {
+	update := tenant.DeepCopy()
+	update.Spec = miniov2.TenantSpec{}
+	update.Status.Restart = nil
+	t, err := c.minioClientSet.MinioV2().Tenants(tenant.Namespace).UpdateStatus(ctx, update, metav1.UpdateOptions{})
+	if err != nil {
+		return err
+	}
+	t.EnsureDefaults()
+	*tenant = *t
+	return nil
+}
+
+// deletePrePullPods removes every pre-pull pod of the tenant.
+func (c *Controller) deletePrePullPods(ctx context.Context, tenant *miniov2.Tenant) error {
+	return c.kubeClientSet.CoreV1().Pods(tenant.Namespace).DeleteCollection(ctx, metav1.DeleteOptions{}, metav1.ListOptions{
+		LabelSelector: labels.Set{prePullLabel: tenant.Name}.String(),
+	})
+}
+
+// writePoolTemplates writes every pool's candidate with the target. A crash
+// between two pools is a normal in-progress state: the next sync writes the
+// rest towards the same target.
+func (c *Controller) writePoolTemplates(ctx context.Context, view *restartView) error {
+	for _, name := range sortedNames(view.candidate) {
+		ss := view.candidate[name].DeepCopy()
+		if ss.Annotations == nil {
+			ss.Annotations = map[string]string{}
+		}
+		ss.Annotations[miniov2.RestartTargetAnnotation] = view.target
+		if _, err := c.kubeClientSet.AppsV1().StatefulSets(ss.Namespace).Update(ctx, ss, metav1.UpdateOptions{}); err != nil {
+			return fmt.Errorf("writing the template of StatefulSet %s/%s: %w", ss.Namespace, ss.Name, err)
+		}
+	}
+	return nil
+}
+
+// deleteRestartPod deletes a pod, by its UID, and remembers the deletion.
+func (c *Controller) deleteRestartPod(ctx context.Context, key string, pod *corev1.Pod) error {
+	if pod.DeletionTimestamp != nil {
+		return nil
+	}
+	uid := pod.UID
+	err := c.kubeClientSet.CoreV1().Pods(pod.Namespace).Delete(ctx, pod.Name, metav1.DeleteOptions{
+		Preconditions: &metav1.Preconditions{UID: &uid},
+	})
+	if k8serrors.IsNotFound(err) || k8serrors.IsConflict(err) {
+		// gone, or already another pod of that name
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("deleting pod %s/%s: %w", pod.Namespace, pod.Name, err)
+	}
+	c.restartExpectations.ExpectDeletion(key, uid)
+	return nil
+}
+
+// observePodDeletion is called by the pod informer when a pod is gone.
+func (c *Controller) observePodDeletion(obj interface{}) {
+	pod, ok := obj.(*corev1.Pod)
+	if !ok {
+		tombstone, ok := obj.(cache.DeletedFinalStateUnknown)
+		if !ok {
+			return
+		}
+		if pod, ok = tombstone.Obj.(*corev1.Pod); !ok {
+			return
+		}
+	}
+	if tenant, ok := pod.Labels[miniov2.TenantLabel]; ok {
+		c.restartExpectations.DeletionObserved(pod.Namespace+"/"+tenant, pod.UID)
+	}
+}
+
+func brokenPods(states []restarts.PodState) []restarts.PodState {
+	var broken []restarts.PodState
+	for _, s := range states {
+		if s.Unstartable && s.Class != restarts.ClassNone {
+			broken = append(broken, s)
+		}
+	}
+	return broken
+}
+
+func outdated(states []restarts.PodState) []restarts.PodState {
+	var out []restarts.PodState
+	for _, s := range states {
+		if s.Class != restarts.ClassNone {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// podsReady reports whether every pool has all its replicas, Ready and not
+// being deleted.
+func podsReady(view *restartView, pools []restartPool) bool {
+	want := 0
+	for _, p := range pools {
+		if p.live.Spec.Replicas != nil {
+			want += int(*p.live.Spec.Replicas)
+		}
+	}
+	if len(view.states) < want {
+		return false
+	}
+	for _, s := range view.states {
+		if s.Pod.DeletionTimestamp != nil || !podReady(s.Pod) {
+			return false
+		}
+	}
+	return true
+}
+
+func podReady(pod *corev1.Pod) bool {
+	for _, cond := range pod.Status.Conditions {
+		if cond.Type == corev1.PodReady {
+			return cond.Status == corev1.ConditionTrue
+		}
+	}
+	return false
+}
+
+// nextTemplatePod returns the next pod to restart for a change of the class
+// Template, or nil and why it waits. The next pod goes only when every pod
+// of the tenant is back, Ready, and every drive is online: one server away
+// at a time.
+func (c *Controller) nextTemplatePod(ctx context.Context, view *restartView, pools []restartPool, adminClnt *madmin.AdminClient) (*corev1.Pod, string) {
+	pending := outdated(view.states)
+	if len(pending) == 0 {
+		return nil, ""
+	}
+	for _, s := range view.states {
+		if s.Class == restarts.ClassNone && s.Unstartable {
+			return nil, fmt.Sprintf("pod %s does not start on the new template: %s", s.Pod.Name, s.Reason)
+		}
+	}
+	if !podsReady(view, pools) {
+		return nil, "waiting for every pod to be Ready"
+	}
+	if online, why := drivesOnline(ctx, adminClnt); !online {
+		return nil, "waiting for every drive to be online: " + why
+	}
+	return pending[0].Pod, ""
+}
+
+func drivesOnline(ctx context.Context, adminClnt *madmin.AdminClient) (bool, string) {
+	ctx, cancel := context.WithTimeout(ctx, restartStorageInfoWindow)
+	defer cancel()
+	info, err := adminClnt.StorageInfo(ctx)
+	if err != nil {
+		return false, "storage info: " + err.Error()
+	}
+	offline := 0
+	for _, disk := range info.Disks {
+		if disk.State != madmin.DriveStateOk {
+			offline++
+		}
+	}
+	if offline > 0 {
+		return false, fmt.Sprintf("%d of %d drives not ok", offline, len(info.Disks))
+	}
+	return true, ""
+}
+
+// patchPodMetadata gives each outdated pod the labels and annotations of the
+// target and its update revision: a change of the class Metadata.
+func (c *Controller) patchPodMetadata(ctx context.Context, view *restartView) error {
+	for _, s := range outdated(view.states) {
+		ss := statefulSetOf(view, s.Pod)
+		if ss == nil {
+			continue
+		}
+		patch, err := metadataPatch(s.Template, &view.desired[ss.Name].Spec.Template, ss.Status.UpdateRevision)
+		if err != nil {
+			return err
+		}
+		if _, err := c.kubeClientSet.CoreV1().Pods(s.Pod.Namespace).Patch(ctx, s.Pod.Name, types.MergePatchType, patch, metav1.PatchOptions{}); err != nil && !k8serrors.IsNotFound(err) {
+			return fmt.Errorf("patching pod %s/%s: %w", s.Pod.Namespace, s.Pod.Name, err)
+		}
+	}
+	return nil
+}
+
+// relabelPods moves pods whose revision differs from the update revision
+// only in its serialization (nothing differs after defaulting) to the update
+// revision, without a restart.
+func (c *Controller) relabelPods(ctx context.Context, view *restartView) error {
+	for _, s := range view.states {
+		ss := statefulSetOf(view, s.Pod)
+		if ss == nil || ss.Status.UpdateRevision == "" || s.Revision == ss.Status.UpdateRevision || s.Class != restarts.ClassNone {
+			continue
+		}
+		patch, err := json.Marshal(map[string]interface{}{"metadata": map[string]interface{}{
+			"labels": map[string]string{appsv1.ControllerRevisionHashLabelKey: ss.Status.UpdateRevision},
+		}})
+		if err != nil {
+			return err
+		}
+		if _, err := c.kubeClientSet.CoreV1().Pods(s.Pod.Namespace).Patch(ctx, s.Pod.Name, types.MergePatchType, patch, metav1.PatchOptions{}); err != nil && !k8serrors.IsNotFound(err) {
+			return fmt.Errorf("relabelling pod %s/%s: %w", s.Pod.Namespace, s.Pod.Name, err)
+		}
+	}
+	return nil
+}
+
+// metadataPatch is a merge patch that turns the labels and annotations of
+// the template from into those of to, and sets the revision label.
+func metadataPatch(from, to *corev1.PodTemplateSpec, revision string) ([]byte, error) {
+	if from == nil {
+		return nil, errors.New("the pod's revision is unknown")
+	}
+	labelPatch := map[string]interface{}{}
+	for k := range from.Labels {
+		if _, ok := to.Labels[k]; !ok {
+			labelPatch[k] = nil
+		}
+	}
+	for k, v := range to.Labels {
+		labelPatch[k] = v
+	}
+	labelPatch[appsv1.ControllerRevisionHashLabelKey] = revision
+	annotationPatch := map[string]interface{}{}
+	for k := range from.Annotations {
+		if _, ok := to.Annotations[k]; !ok {
+			annotationPatch[k] = nil
+		}
+	}
+	for k, v := range to.Annotations {
+		annotationPatch[k] = v
+	}
+	return json.Marshal(map[string]interface{}{"metadata": map[string]interface{}{
+		"labels":      labelPatch,
+		"annotations": annotationPatch,
+	}})
+}
+
+// statefulSetOf returns the live StatefulSet that owns pod.
+func statefulSetOf(view *restartView, pod *corev1.Pod) *appsv1.StatefulSet {
+	for _, ss := range view.live {
+		if metav1.IsControlledBy(pod, ss) {
+			return ss
+		}
+	}
+	return nil
+}
+
+func sortedNames(m map[string]*appsv1.StatefulSet) []string {
+	names := make([]string, 0, len(m))
+	for name := range m {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
