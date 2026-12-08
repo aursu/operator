@@ -5699,6 +5699,30 @@ spec:
                 type: boolean
               provisionedUsers:
                 type: boolean
+              restart:
+                properties:
+                  blockedBy:
+                    items:
+                      type: string
+                    type: array
+                  class:
+                    type: string
+                  message:
+                    type: string
+                  phase:
+                    type: string
+                  podsTotal:
+                    format: int32
+                    type: integer
+                  podsUpdated:
+                    format: int32
+                    type: integer
+                  startedAt:
+                    format: date-time
+                    type: string
+                  target:
+                    type: string
+                type: object
               revision:
                 format: int32
                 type: integer
