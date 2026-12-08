@@ -36,10 +36,14 @@ var sidecarCmd = cli.Command{
 			Value: "",
 			Usage: "name of tenant being validated",
 		},
+		// Not used any more: the pod gets the configuration the Operator
+		// rendered (fork note 27). Accepted so that a pod template from an
+		// earlier Operator still starts with this image.
 		cli.StringFlag{
-			Name:  "config-name",
-			Value: "",
-			Usage: "secret being watched",
+			Name:   "config-name",
+			Value:  "",
+			Usage:  "not used",
+			Hidden: true,
 		},
 	},
 }
@@ -50,10 +54,5 @@ func startSideCar(ctx *cli.Context) {
 		log.Println("Must pass --tenant flag")
 		os.Exit(1)
 	}
-	configName := ctx.String("config-name")
-	if configName == "" {
-		log.Println("Must pass --config-name flag")
-		os.Exit(1)
-	}
-	sidecar.StartSideCar(tenantName, configName)
+	sidecar.StartSideCar(tenantName)
 }
