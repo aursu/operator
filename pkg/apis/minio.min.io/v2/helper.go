@@ -236,11 +236,11 @@ func ReleaseTagToReleaseTime(releaseTag string) (releaseTime time.Time, err erro
 	return releaseTime, nil
 }
 
-// ExtractTar extracts all tar files from the list `filesToExtract` and puts the files in the `basePath` location
 // ErrTarFilesMissing is returned by ExtractTar when the archive ends before
 // every requested file was found.
 var ErrTarFilesMissing = errors.New("files missing from the tar file")
 
+// ExtractTar extracts all tar files from the list `filesToExtract` and puts the files in the `basePath` location
 func ExtractTar(filesToExtract []string, basePath, tarFileName string) error {
 	tarFile, err := os.Open(basePath + tarFileName)
 	if err != nil {
