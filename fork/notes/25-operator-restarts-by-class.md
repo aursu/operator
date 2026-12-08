@@ -109,9 +109,24 @@ read per pod directly. A request fails on an error or after 3 s.
   MinIO side below), and requests in flight to a server that goes away
   hang. Over a roll of four pods, 3 % of the requests failed, against 1-8
   failed requests within 3 s for all servers at once. Note 22's "no
-  window" for this class does not hold on this bench. Whether the class
-  should restart only a canary one at a time and then the rest at once is
-  a decision for Alexander, not part of this change.
+  window" for this class does not hold on this bench.
+- **One pod at a time stays for this release** (Alexander, 2026-12-08),
+  with its cost stated here. A prototype that restarts a canary and then
+  the rest at once was measured against it on the same bench (window
+  300 s, failed writes + reads through the Service):
+
+  | Servers | One pod at a time | Canary, then the rest at once |
+  |---|---|---|
+  | 4 | 87 s, 29 failed, quorum kept | 18-36 s, 32-42 failed, 1-2 s with no server at write quorum |
+  | 8 | 175-200 s, 74-79 failed, quorum kept | 26-42 s, 15-32 failed, 2-4 s with no server at write quorum |
+
+  One pod at a time costs about 7-10 failed requests per pod; the canary
+  variant stays at 15-42 on both sizes. On 4 servers one at a time is no
+  worse and keeps quorum; from about 6 servers up the canary variant is
+  cheaper and much faster. A later release may switch by pool size, and
+  keep one at a time for changes that affect scheduling (requests, node
+  selector, affinity, tolerations, topology spread, priority), where a
+  canary on one node proves nothing for the others.
 - **The MinIO side** (both to be looked at in aursu/minio):
   - The restart tail fix (#160) reacts only to the first connection of each
     peer at start-up. When a peer restarts later, the other servers refill
