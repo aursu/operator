@@ -1406,7 +1406,7 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 	}
 
 	if restartsByOperator {
-		requeue, err := c.syncRestarts(ctx, tenant, restartPools, adminClnt)
+		requeue, err := c.syncRestarts(ctx, tenant, restartPools, tenantConfiguration)
 		if err != nil {
 			return WrapResult(Result{}, err)
 		}

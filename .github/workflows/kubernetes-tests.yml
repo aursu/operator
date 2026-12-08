@@ -263,6 +263,33 @@ jobs:
       - name: Pool StatefulSets re-created for podManagementPolicy (fork note 20)
         run: |
           "${GITHUB_WORKSPACE}/testing/pool-recreate.sh"
+  test-operator-restarts:
+    timeout-minutes: 40
+    runs-on: ${{ matrix.os }}
+    needs:
+      - images
+    strategy:
+      matrix:
+        os: [ ubuntu-latest ]
+
+    steps:
+      - uses: actions/checkout@v3
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        name: Download the images
+        with:
+          name: test-images
+          path: .
+      # install_operator then uses these images instead of building them.
+      - name: Load the images
+        run: |
+          docker load -i test-images.tar
+          echo "TEST_OPERATOR_IMAGES_LOADED=true" >>"$GITHUB_ENV"
+      - name: Operator-driven restarts on two pools (fork notes 22, 25)
+        run: |
+          "${GITHUB_WORKSPACE}/testing/operator-restarts.sh"
   test-tenant-upgrade:
     timeout-minutes: 30
     runs-on: ${{ matrix.os }}

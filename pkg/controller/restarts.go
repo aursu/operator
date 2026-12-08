@@ -39,6 +39,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/cache"
+	"k8s.io/klog/v2"
 )
 
 // Operator-driven restarts (fork note 22). The pool StatefulSets are on
@@ -93,7 +94,7 @@ type restartView struct {
 // the template the Tenant asks for. A non-zero requeue means the restart is
 // not finished, or waits: the caller returns and syncs the tenant again
 // later. Zero means every pod runs the target, and the sync goes on.
-func (c *Controller) syncRestarts(ctx context.Context, tenant *miniov2.Tenant, pools []restartPool, adminClnt *madmin.AdminClient) (time.Duration, error) {
+func (c *Controller) syncRestarts(ctx context.Context, tenant *miniov2.Tenant, pools []restartPool, tenantConfiguration map[string][]byte) (time.Duration, error) {
 	key := tenant.Namespace + "/" + tenant.Name
 	if !c.restartExpectations.Satisfied(key) {
 		// pods just deleted are still in the informer cache
@@ -180,8 +181,13 @@ func (c *Controller) syncRestarts(ctx context.Context, tenant *miniov2.Tenant, p
 		if err := c.deletePrePullPods(ctx, tenant); err != nil {
 			return 0, err
 		}
-		c.recorder.Event(tenant, corev1.EventTypeNormal, "RestartStarted",
-			fmt.Sprintf("Pod templates written, target %s, class %s", view.target, view.class))
+		if view.class == restarts.ClassNone {
+			c.recorder.Event(tenant, corev1.EventTypeNormal, "RestartTargetRecorded",
+				fmt.Sprintf("Target %s recorded; no pod needs a restart", view.target))
+		} else {
+			c.recorder.Event(tenant, corev1.EventTypeNormal, "RestartStarted",
+				fmt.Sprintf("Pod templates written, target %s, class %s", view.target, view.class))
+		}
 		phase := miniov2.RestartPhaseApplying
 		names, message := blockerList(blockers)
 		if len(blockers) > 0 {
@@ -244,7 +250,7 @@ func (c *Controller) syncRestarts(ctx context.Context, tenant *miniov2.Tenant, p
 	case view.class >= restarts.ClassSidecar:
 		// One pod at a time; the first one is the canary.
 		var next *corev1.Pod
-		next, message = c.nextTemplatePod(ctx, view, pools, adminClnt)
+		next, message = c.nextTemplatePod(ctx, tenant, view, pools, tenantConfiguration)
 		if next != nil {
 			if err := c.deleteRestartPod(ctx, key, next); err != nil {
 				return 0, err
@@ -762,9 +768,9 @@ func podReady(pod *corev1.Pod) bool {
 
 // nextTemplatePod returns the next pod to restart for a change of the class
 // Template, or nil and why it waits. The next pod goes only when every pod
-// of the tenant is back, Ready, and every drive is online: one server away
-// at a time.
-func (c *Controller) nextTemplatePod(ctx context.Context, view *restartView, pools []restartPool, adminClnt *madmin.AdminClient) (*corev1.Pod, string) {
+// of the tenant is back and Ready and every server sees every drive again:
+// one server away at a time.
+func (c *Controller) nextTemplatePod(ctx context.Context, tenant *miniov2.Tenant, view *restartView, pools []restartPool, tenantConfiguration map[string][]byte) (*corev1.Pod, string) {
 	pending := outdated(view.states)
 	if len(pending) == 0 {
 		return nil, ""
@@ -777,27 +783,44 @@ func (c *Controller) nextTemplatePod(ctx context.Context, view *restartView, poo
 	if !podsReady(view, pools) {
 		return nil, "waiting for every pod to be Ready"
 	}
-	if online, why := drivesOnline(ctx, adminClnt); !online {
-		return nil, "waiting for every drive to be online: " + why
+	// A pod is Ready as soon as its server listens, and a server answers
+	// /minio/health/cluster with 200 with just a quorum of drives: neither
+	// says that the servers see each other again. Each server's own view of
+	// the drives does.
+	if ok, why := c.serversSeeAllDrives(ctx, tenant, view.states, tenantConfiguration); !ok {
+		return nil, "waiting for every server to see every drive: " + why
 	}
 	return pending[0].Pod, ""
 }
 
-func drivesOnline(ctx context.Context, adminClnt *madmin.AdminClient) (bool, string) {
-	ctx, cancel := context.WithTimeout(ctx, restartStorageInfoWindow)
-	defer cancel()
-	info, err := adminClnt.StorageInfo(ctx)
-	if err != nil {
-		return false, "storage info: " + err.Error()
-	}
-	offline := 0
-	for _, disk := range info.Disks {
-		if disk.State != madmin.DriveStateOk {
-			offline++
+// serversSeeAllDrives reports whether every pod's own MinIO server sees
+// every drive of the tenant online. The admin StorageInfo is answered from
+// the drive slots of the server asked: a peer's drives it has not
+// reconnected yet show as offline there.
+func (c *Controller) serversSeeAllDrives(ctx context.Context, tenant *miniov2.Tenant, states []restarts.PodState, tenantConfiguration map[string][]byte) (bool, string) {
+	for _, s := range states {
+		address := fmt.Sprintf("%s:%d", tenant.MinIOHLPodHostname(s.Pod.Name), miniov2.MinIOPort)
+		clnt, err := tenant.NewMinIOAdminForAddress(address, tenantConfiguration, c.getTransport())
+		if err != nil {
+			return false, fmt.Sprintf("server %s: %v", s.Pod.Name, err)
 		}
-	}
-	if offline > 0 {
-		return false, fmt.Sprintf("%d of %d drives not ok", offline, len(info.Disks))
+		sctx, cancel := context.WithTimeout(ctx, restartStorageInfoWindow)
+		info, err := clnt.StorageInfo(sctx)
+		cancel()
+		if err != nil {
+			return false, fmt.Sprintf("server %s: %v", s.Pod.Name, err)
+		}
+		offline := 0
+		for _, disk := range info.Disks {
+			if disk.State != madmin.DriveStateOk {
+				offline++
+			}
+		}
+		klog.V(2).Infof("'%s/%s' restart: server %s (pod uid %s) sees %d of %d drives not ok",
+			tenant.Namespace, tenant.Name, s.Pod.Name, s.Pod.UID, offline, len(info.Disks))
+		if offline > 0 || len(info.Disks) == 0 {
+			return false, fmt.Sprintf("server %s sees %d of %d drives not ok", s.Pod.Name, offline, len(info.Disks))
+		}
 	}
 	return true, ""
 }
