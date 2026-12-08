@@ -134,7 +134,7 @@ func (c *Controller) syncRestarts(ctx context.Context, tenant *miniov2.Tenant, p
 		return 0, nil
 	}
 
-	blockers := c.restartPreconditions(tenant, pools, view.class).Check()
+	blockers := c.restartPreconditions(tenant, pools, view).Check()
 	broken := brokenPods(view.states)
 
 	if !view.written {
@@ -377,10 +377,17 @@ func (c *Controller) poolRevisions(ctx context.Context, ss *appsv1.StatefulSet) 
 }
 
 // restartPreconditions gathers what a voluntary restart depends on.
-func (c *Controller) restartPreconditions(tenant *miniov2.Tenant, pools []restartPool, class restarts.Class) restarts.Preconditions {
-	p := restarts.Preconditions{Class: class, Health: tenant.Status.HealthStatus}
+func (c *Controller) restartPreconditions(tenant *miniov2.Tenant, pools []restartPool, view *restartView) restarts.Preconditions {
+	p := restarts.Preconditions{
+		Class:   view.class,
+		Health:  tenant.Status.HealthStatus,
+		Desired: map[string]*corev1.PodTemplateSpec{},
+	}
 	for _, pool := range pools {
 		p.Pools = append(p.Pools, pool.live)
+		if desired := view.desired[pool.live.Name]; desired != nil {
+			p.Desired[pool.live.Name] = &desired.Spec.Template
+		}
 	}
 	if tenant.HasKESEnabled() {
 		kes, err := c.statefulSetLister.StatefulSets(tenant.Namespace).Get(tenant.KESStatefulSetName())

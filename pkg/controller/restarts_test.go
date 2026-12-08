@@ -274,3 +274,28 @@ func TestBlockerList(t *testing.T) {
 		t.Errorf("message %q", message)
 	}
 }
+
+// TestRestartPreconditionsDesiredProbe: a probe the change adds to an
+// OrderedReady pool blocks before the template is written.
+func TestRestartPreconditionsDesiredProbe(t *testing.T) {
+	live := &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{Name: "t1-pool-0", Namespace: "ns"},
+		Spec: appsv1.StatefulSetSpec{
+			PodManagementPolicy: appsv1.OrderedReadyPodManagement,
+			Template:            restartTemplate("minio:v1"),
+		},
+	}
+	desired := live.DeepCopy()
+	desired.Spec.Template = restartTemplate("minio:v2")
+	desired.Spec.Template.Spec.Containers[0].ReadinessProbe = &corev1.Probe{PeriodSeconds: 5}
+	view := &restartView{
+		class:   restarts.ClassServers,
+		desired: map[string]*appsv1.StatefulSet{live.Name: desired},
+	}
+	tenant := &miniov2.Tenant{Status: miniov2.TenantStatus{HealthStatus: miniov2.HealthStatusGreen}}
+	c := &Controller{}
+	blockers := c.restartPreconditions(tenant, []restartPool{{live: live}}, view).Check()
+	if _, ok := blockers[restarts.BlockerOrderedReadyWithProbe]; !ok || len(blockers) != 1 {
+		t.Errorf("blockers %v, want only %s", blockers, restarts.BlockerOrderedReadyWithProbe)
+	}
+}

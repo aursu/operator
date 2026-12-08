@@ -54,6 +54,14 @@ func kesSS(settled bool) *appsv1.StatefulSet {
 	return ss
 }
 
+func kesScaledToZero() *appsv1.StatefulSet {
+	ss := kesSS(true)
+	zero := int32(0)
+	ss.Spec.Replicas = &zero
+	ss.Status.UpdatedReplicas, ss.Status.ReadyReplicas = 0, 0
+	return ss
+}
+
 func blockers(m map[Blocker]string) []string {
 	var out []string
 	for b, detail := range m {
@@ -99,6 +107,22 @@ func TestPreconditions(t *testing.T) {
 			Class: ClassTemplate, Health: miniov2.HealthStatusGreen,
 			Pools: []*appsv1.StatefulSet{orderedProbe},
 		}, nil},
+		{"servers, OrderedReady, the change adds the probe", Preconditions{
+			Class: ClassServers, Health: miniov2.HealthStatusGreen,
+			Pools:   []*appsv1.StatefulSet{orderedNoProbe},
+			Desired: map[string]*corev1.PodTemplateSpec{orderedNoProbe.Name: &orderedProbe.Spec.Template},
+		}, []string{"OrderedReadyWithProbe"}},
+		{"servers, OrderedReady, the change removes the probe", Preconditions{
+			Class: ClassServers, Health: miniov2.HealthStatusGreen,
+			Pools:   []*appsv1.StatefulSet{orderedProbe},
+			Desired: map[string]*corev1.PodTemplateSpec{orderedProbe.Name: &orderedNoProbe.Spec.Template},
+		}, []string{"OrderedReadyWithProbe"}},
+		{"servers, Parallel, the change adds the probe", Preconditions{
+			Class: ClassServers, Health: miniov2.HealthStatusGreen,
+			Pools:   []*appsv1.StatefulSet{poolSS("t1-pool-0", appsv1.ParallelPodManagement, false)},
+			Desired: map[string]*corev1.PodTemplateSpec{"t1-pool-0": &parallel.Spec.Template},
+		}, nil},
+		{"servers, KES scaled to zero", Preconditions{Class: ClassServers, Health: miniov2.HealthStatusGreen, KES: kesScaledToZero()}, []string{"KESNotReady"}},
 		{"everything", Preconditions{
 			Class: ClassServers, Health: miniov2.HealthStatusRed, KES: kesSS(false),
 			Pools: []*appsv1.StatefulSet{orderedProbe},
@@ -124,5 +148,8 @@ func TestStatefulSetSettled(t *testing.T) {
 	stale.Generation = 4
 	if StatefulSetSettled(stale) {
 		t.Error("StatefulSet with an unobserved generation reported as settled")
+	}
+	if StatefulSetSettled(kesScaledToZero()) {
+		t.Error("StatefulSet scaled to zero reported as settled")
 	}
 }
