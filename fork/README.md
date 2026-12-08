@@ -66,3 +66,6 @@ A release `v7.1.1-aursu.<N>` is a pull request, then a tag; the tag starts
 | 19 | [Pod disruption budgets for the tenant's pools](notes/19-pool-disruption-budgets.md) |
 | 20 | [A pool's StatefulSet is re-created for podManagementPolicy, without a MinIO restart](notes/20-pool-statefulset-recreate.md) |
 | 21 | [The sidecar's readiness probe starts at once](notes/21-sidecar-readiness-no-delay.md) |
+| 22 | [The Operator restarts the servers (design, issue #31)](notes/22-operator-driven-restarts.md) |
+| 23 | [No in-place update attempt for an image without update artifacts](notes/23-skip-inplace-without-signature.md) |
+| 24 | [Restart building blocks: classification, revisions, preconditions, expectations](notes/24-restart-building-blocks.md) |
