@@ -140,55 +140,120 @@ stops.
 
 ## Servers that restart
 
-How a tenant behaves when its MinIO servers restart, as measured on a test cluster
-(4 servers × 2 drives). It is MinIO's own behaviour; the Operator does not change it.
+How a tenant behaves when its MinIO servers restart, and how the Operator
+restarts them ([notes 22](notes/22-operator-driven-restarts.md),
+[25](notes/25-operator-restarts-by-class.md),
+[27](notes/27-rendered-configuration-applied.md)).
 
 **Rule of MinIO.** A server starting up compares its binary and every `MINIO_*`
 variable (except the root credentials and a few others) with the other servers of
 the tenant, all pools together, and goes on only when at least half of them,
 `(N-1)/2` of N servers, have the same. So a change of the MinIO image or of the
-configuration does not roll smoothly: the restarted servers wait until that many
-others have restarted with the same, and in between the tenant can lack write
-quorum. With 4 servers that is the second one; with 8, the fourth; with 16, the
-eighth — the window grows with the number of servers. The windows below were
-measured with 4.
+configuration cannot roll one server at a time: the restarted servers would wait
+until that many others have restarted with the same, and in between the tenant
+lacks write quorum for a time that grows with N.
 
-1. **Restarts with the same binary and configuration** (a node reboot, a pod moved,
-   an Operator upgrade that changes only the sidecar): the StatefulSet replaces the
-   pods one at a time. Each server needs some seconds to reconnect to its peers, so
-   writes can fail for a few seconds around each replacement and up to 10–30 s after
-   the last one.
-2. **The MinIO image changes** (`spec.image`): the Operator first tries MinIO's
-   in-place update, which needs a signed binary in the image; the fork's images do
-   not carry one, so it falls back to a rolling update of the StatefulSet. Old and
-   new versions run side by side while it lasts, and the restarted servers wait for
-   each other as in the rule above: writes failed for 10–35 s on the test cluster.
-   Deleting all pods at once after the StatefulSet has been updated shortens it to
-   about 10 s ([upgrade.md](upgrade.md), 2.4).
-3. **The configuration changes** (`spec.env`, the configuration Secret, a Secret a
-   `valueFrom` refers to): the new values reach `config.env` of every pod within
-   seconds, but a running server keeps the environment it started with. They take
-   effect when the servers restart. Restart all of them at once:
-   ```sh
-   kubectl -n <tenant namespace> delete pod -l v1.min.io/tenant=<tenant>
-   ```
-   The tenant is unavailable for about 20 s (19 s on the test cluster). Restarting
-   them one by one makes them wait as in the rule above. "All at once" holds for
-   `spec.podManagementPolicy: Parallel`; with `OrderedReady` the StatefulSet brings
-   the pods back one at a time and the window grows with the servers the erasure
-   sets need ([note 20](notes/20-pool-statefulset-recreate.md)).
+**The Operator restarts the servers itself.** The pool StatefulSets are on
+`updateStrategy: OnDelete`: the StatefulSet never replaces a pod, it only
+re-creates a missing one from its latest pod template. The Operator compares each
+pod with that template and restarts it by what differs:
 
-**Status.** During any of these the tenant's health is not green: yellow while a pod
+| What changed | Examples | How |
+|---|---|---|
+| Pod labels or annotations | `poolsMetadata` | patched on the running pods, nothing restarts |
+| The pod template, not the binary or the configuration | resources, probes, affinity, tolerations, the sidecar image (an Operator upgrade that changes only that) | one pod at a time; the next one only when every pod is Ready and every server sees all its drives |
+| The MinIO image (`spec.image`) | | the image is pulled first on every node with a pod of the tenant; then every pod is deleted at once |
+| The configuration | `spec.env`, the pools, a domain, KES, the configuration Secret or a Secret a `valueFrom` refers to (on confirmation, see "Changing the configuration") | every pod deleted at once |
+
+Before a restart, a pod from each new template is checked by a dry run (Pod
+Security, quotas, webhooks). A restart waits (`Blocked`) while the tenant is not
+green, while KES is not ready, and, for an image or configuration change, while a
+pool is `OrderedReady` with a readiness or startup probe on the MinIO container
+(see "No readiness probe" below). `status.restart` shows the target, the class,
+the phase (`Blocked`, `PrePulling`, `Applying`, `Failed`, `Done`) and the pods
+updated; events `Restart*` say what happened:
+
+```sh
+kubectl -n <ns> get tenant <tenant> -o jsonpath='{.status.restart}'
+```
+
+Measured on a test cluster (kind, one node, 8 servers × 2 drives, `Parallel`):
+deleting every pod at once left the tenant without write quorum for 3–4 s and
+cost 1–4 failed writes and reads at 5 per second each; one pod at a time keeps the
+quorum and costs 7–10 failed requests per pod (175–200 s for 8 pods). "All at once" holds for
+`spec.podManagementPolicy: Parallel`; with `OrderedReady` the StatefulSet brings
+the pods back one at a time and the window grows with the servers the erasure
+sets need ([note 20](notes/20-pool-statefulset-recreate.md)).
+
+A pod that restarts for any other reason (a node reboot, an eviction, a pod moved)
+comes back from its template: the same binary and the same configuration as the
+others, so it rejoins in seconds.
+
+**`v1.min.io/restarts: statefulset`** on the Tenant keeps the StatefulSet's
+`RollingUpdate` instead: the StatefulSet replaces the pods one at a time for any
+template change, including an image or a configuration change, with the window of
+the rule above. An image change there goes through MinIO's in-place update when
+the image carries its update artifacts ([note
+23](notes/23-skip-inplace-without-signature.md)); the fork's images do not. A
+change of a Secret still waits for confirmation.
+
+**Status.** During a restart the tenant's health is not green: yellow while a pod
 is not running, red when the cluster check fails, `currentState` `Waiting for Tenant
 to be healthy`; green again within seconds of the servers ([notes
 12](notes/12-tenant-health-status.md), [13](notes/13-pod-informer-watchlist.md)).
 
-**No readiness probe on `/minio/health/cluster`.** It would close the window of 1,
-but a server that starts with a new image or configuration is not healthy until
-half of the others have the same, so with that probe the StatefulSet waits for it
-forever:
-an image change (2), and an Operator upgrade that changes the configuration (above),
-stop at the first pod. `spec.readiness` stays empty by default.
+**No readiness probe on `/minio/health/cluster`.** A server that starts with a new
+image or configuration is not healthy until half of the others have the same. With
+`OrderedReady` the StatefulSet would wait for the first pod for ever, so the
+Operator holds such a restart (`Blocked`, `OrderedReadyWithProbe`); with
+`RollingUpdate` (the annotation above) the roll stops at the first pod. Use
+`Parallel`, and keep `spec.readiness` empty (the default).
+
+## Changing the configuration
+
+The Operator renders each server's `config.env` itself, from the Tenant, the
+configuration Secret (`spec.configuration`) and the Secrets `spec.env[].valueFrom`
+refers to, into an immutable Secret `<tenant>-config-<hash>` of the tenant's
+namespace ([note 27](notes/27-rendered-configuration-applied.md)). The pods mount
+that Secret: every server of a revision runs exactly the same configuration, and a
+pod that restarts gets it again, whatever the sources hold by then.
+
+- **A change of the Tenant** (`spec.env`, pools, domains, KES, a new `valueFrom`
+  reference, another configuration Secret) applies at once: every server
+  restarts.
+- **A change in a Secret** (the configuration Secret, a Secret behind a
+  `valueFrom`; for example a rotation by External Secrets) is not applied by
+  itself. About 10 s after it, the Operator renders the new configuration and
+  reports it as pending; nothing restarts:
+
+  ```sh
+  kubectl -n <ns> get tenant <tenant> -o jsonpath='{.status.configuration}'
+  # {"applied":"71bc008e64811de8","pending":"5b04d8f1cfa4cba4","pendingSince":"..."}
+  ```
+
+  To apply it, put its hash on the Tenant (with `kubectl`, or in Git with Argo
+  CD):
+
+  ```sh
+  kubectl -n <ns> annotate --overwrite tenant <tenant> v1.min.io/apply-configuration=5b04d8f1cfa4cba4
+  ```
+
+  Every server then restarts at once with it. A hash that is not the pending one
+  applies nothing, so a newer change made after you looked is never applied by
+  mistake. A Tenant change made while a Secret change waits applies at once, with
+  the values already applied for the waiting change; the change keeps waiting
+  under a new hash.
+- **A Secret change that gives no configuration** (the root password removed, a
+  referenced key deleted) is reported in `status.configuration.message` and the
+  event `ConfigurationInvalid`; the applied configuration stays. A **Tenant**
+  change that gives none stops the tenant's sync until it is fixed.
+
+The Operator talks to the servers with the root credentials they run, so a
+rotated root password does not lock it out while the change waits.
+
+Events: `ConfigurationRendered`, `ConfigurationPending`, `ConfigurationInvalid`.
+The Operator deletes rendered Secrets that no pod and no pod template uses any
+more.
 
 ### The OpenID provider (Keycloak) and restarts
 
@@ -203,14 +268,15 @@ and if it runs in the same cluster, bring it up first. To restart MinIO while th
 provider is down:
 
 1. set `MINIO_IDENTITY_OPENID_ENABLE=off` in the Tenant's `spec.env` (change the
-   entry if it is there, add it if not; through Git with Argo CD) and restart all
-   pods at once as in 3. The servers start without OpenID: root, the built-in IAM
+   entry if it is there, add it if not; through Git with Argo CD): a change of the
+   Tenant, so the Operator restarts every server at once. The servers start
+   without OpenID: root, the built-in IAM
    users and the console work (measured). Not checked: service accounts of
    built-in users (expected to work), and credentials that come from OpenID
    identities — STS credentials and service accounts created by SSO users —
    expect those to be refused while OpenID is off; SSO itself is off;
-2. when the provider is back, restore the previous value (or remove the entry) and
-   again restart all pods at once.
+2. when the provider is back, restore the previous value (or remove the entry):
+   the servers restart at once again.
 
 ## Pod disruption budgets
 

@@ -31,6 +31,7 @@ an initial delay ([note 21](notes/21-sidecar-readiness-no-delay.md)).
 | `config.env`: `spec.env[].valueFrom` values | the upstream sidecar wrote them empty; the fork's writes the value, or stops the pod when it cannot ([note 01](notes/01-sidecar-env-valuefrom.md)) | e.g. the OIDC client secret gets its value: SSO logins work again |
 | `config.env`: `MINIO_UPDATE_MINISIGN_PUBKEY` | upstream added its own signing key to every tenant; the fork does not ([note 14](notes/14-no-upstream-minisign-key.md)) | the variable leaves `config.env` |
 | `spec.image`, when moved to the fork's MinIO | upstream images are no longer all served (see the audit) | another binary |
+| Pool StatefulSets on `OnDelete`; `config.env` from a Secret the Operator renders | the Operator restarts the servers itself ([notes 25](notes/25-operator-restarts-by-class.md), [27](notes/27-rendered-configuration-applied.md)) | the configuration volume changes: every server restarts once, all at once |
 
 At start-up a MinIO server compares its binary and all its `MINIO_*` variables
 (except the root credentials and a few others) with the other servers of the
@@ -139,7 +140,7 @@ kubectl get tenants -A -o jsonpath='{range .items[*]}{.metadata.namespace}{"\n"}
   such a probe in step 2.2. A liveness probe there would kill the waiting servers.
   Probes on `/minio/health/live` are fine: it answers while a server waits.
 - **`servers`** is N. The window of a rolling restart grows with N; for a tenant
-  of many servers restart all pods at once (step 2.4).
+  of many servers restart all pods at once (the Operator does, 2.3).
 - **`podManagementPolicy=OrderedReady`**: restarting all pods at once still brings
   them back one at a time (see "What changes for a tenant"). To have them start
   together, set `Parallel` in step 2.2. The field cannot change in a StatefulSet:
@@ -284,19 +285,30 @@ Deployment `minio-operator`, selector `name: minio-operator`), and the Deploymen
 there has 2 replicas again. Not run on the test cluster; the fork's CI upgrade test
 installs upstream this way and then changes only the images.
 
-What follows on the test cluster:
+What follows:
 
 1. The Operator starts and logs its sidecar (see 3).
-2. For each tenant it first tries MinIO's in-place update; the fork's images carry
-   no signature, so it fails: `error syncing '<ns>/<tenant>': Tar file contains
-   only 2 out of 3 files`. Expected; `currentState` shows `Updating MinIO Version`
-   meanwhile (10–40 s).
-3. It updates the StatefulSet with the new image and sidecar together, and the
-   StatefulSet replaces the pods one at a time. The status goes yellow, red
+2. For each tenant it renders the configuration into `<tenant>-config-<hash>`
+   (event `ConfigurationRendered`, `status.configuration.applied`), puts the pool
+   StatefulSets on `OnDelete` and writes their new pod template (`RestartStarted`,
+   class `Servers`).
+3. When `spec.image` changed, it pulls the new image on every node with a pod of
+   the tenant first (phase `PrePulling`). Then it deletes every pod of the tenant
+   at once (`RestartServers`), and the servers start together with the same
+   binary and configuration (`RestartDone`). The status goes yellow, red
    (`Waiting for Tenant to be healthy`), and back to `Initialized / green` when all
-   servers answer.
+   servers answer. A tenant that is not green, or a pool that is `OrderedReady`
+   with a probe on the MinIO container, holds this step (`status.restart.phase`
+   `Blocked`, see 1.3).
+
+With `v1.min.io/restarts: statefulset` on a Tenant the StatefulSet keeps
+`RollingUpdate`: it replaces the pods one at a time, and step 2.4 shortens the
+window as before.
 
 ### 2.4 Restart all pods at once
+
+The Operator does this itself (2.3); this step is only for a tenant with
+`v1.min.io/restarts: statefulset`.
 
 Once the Operator has updated the tenant's StatefulSets - every StatefulSet shows
 the new `podManagementPolicy` (2.2) and its `updateRevision` is not the
@@ -374,7 +386,9 @@ or configuration change stops at the first pod with it.
 | Symptom | Cause | What to do |
 |---|---|---|
 | Pod `Init:Error` / `Init:CrashLoopBackOff`; `kubectl -n <ns> logs <pod> -c validate-arguments` says `tenant env <NAME>: ...` | a `spec.env` reference 1.1 should have found | fix the Secret, the key or the entry; the kubelet retries the init container, nothing else to do |
-| The StatefulSet stops at its first pod (`updatedReplicas` 1, the pod not Ready); its log: `Waiting for at least <n> remote servers with valid configuration` | a readiness or startup probe on `/minio/health/cluster` (1.3) | remove the probe from the Tenant, then delete the tenant's remaining old pods at once ([install.md](install.md), "Servers that restart", 3) |
+| The StatefulSet stops at its first pod (`updatedReplicas` 1, the pod not Ready); its log: `Waiting for at least <n> remote servers with valid configuration` | a readiness or startup probe on `/minio/health/cluster` (1.3) | remove the probe from the Tenant, then delete the tenant's remaining old pods at once ([install.md](install.md), "Servers that restart") |
+| `status.restart.phase` stays `Blocked` | `blockedBy`: `TenantNotHealthy`, `KESNotReady` or `OrderedReadyWithProbe` | `status.restart.message` names it; fix that (1.3 for the probe), the restart goes on by itself |
+| `status.configuration.message` set, event `ConfigurationInvalid` | the Tenant or a Secret gives no configuration: a missing Secret or key, no root user or password | fix the Secret or the Tenant; a Secret change that waits is listed in `status.configuration.pending` |
 | `ImagePullBackOff` on `quay.io/minio/...` or `minio/...` | an upstream image no longer served (1.4) | set `spec.image` (`spec.kes.image`) to a served image |
 | S3 works for root only; IAM users, service accounts and the console are refused; log `Waiting for OpenID to be initialized` | the server started while the OpenID provider was unreachable | bring the provider back (the servers recover within seconds), or [install.md](install.md), "The OpenID provider (Keycloak) and restarts" |
 | SSO login fails after the upgrade | the client secret is empty in `config.env` (3) | the Operator's log line `Sidecar image` must name the fork's sidecar; check the `valueFrom` reference (1.1) |
@@ -423,3 +437,27 @@ budget of another owner already covers gets none. A change of
 `podManagementPolicy` no longer needs the manual StatefulSet deletion of 1.3: the
 Operator re-creates the StatefulSet and keeps its pods ([note
 20](notes/20-pool-statefulset-recreate.md)).
+
+From `.7` to the release with Operator-driven restarts ([notes
+25](notes/25-operator-restarts-by-class.md),
+[27](notes/27-rendered-configuration-applied.md)):
+
+- the pool StatefulSets move to `OnDelete`, and the configuration volume to the
+  Secret the Operator renders: **every server of every tenant restarts once, all
+  at once**, by the Operator, as in 2.3.
+  On the test cluster (kind, 8 servers × 2 drives, under load) the Operator
+  restarted the servers 13 s after `helm upgrade` (its own pod's start) and
+  the tenant was without write quorum for about 3 s: 1 write and 1 read of 5 per
+  second each failed;
+- update the CRD with the Operator: `helm upgrade` does; with Kustomize apply
+  `resources/` as in 2.3. The Tenant status gets `configuration`, which an older
+  CRD drops;
+- from now on a change of the configuration Secret or of a Secret behind
+  `valueFrom` waits for confirmation ([install.md](install.md), "Changing the
+  configuration"). Before, it reached `config.env` within seconds and took effect
+  at the next restart. A rotation that should reach the servers needs
+  `v1.min.io/apply-configuration`;
+- a change of the Tenant's configuration (`spec.env`, the pools) restarts every
+  server at once, without a manual step;
+- a probe on `/minio/health/cluster` with `OrderedReady` holds the restart
+  (`Blocked`, `OrderedReadyWithProbe`): 1.3 first.
