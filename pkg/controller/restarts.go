@@ -693,9 +693,15 @@ func (c *Controller) deleteRestartPod(ctx context.Context, key string, pod *core
 		return nil
 	}
 	uid := pod.UID
+	// Expected before the request: the informer may see the pod go before
+	// Delete returns.
+	c.restartExpectations.ExpectDeletion(key, uid)
 	err := c.kubeClientSet.CoreV1().Pods(pod.Namespace).Delete(ctx, pod.Name, metav1.DeleteOptions{
 		Preconditions: &metav1.Preconditions{UID: &uid},
 	})
+	if err != nil {
+		c.restartExpectations.ForgetDeletion(key, uid)
+	}
 	if k8serrors.IsNotFound(err) || k8serrors.IsConflict(err) {
 		// gone, or already another pod of that name
 		return nil
@@ -703,7 +709,6 @@ func (c *Controller) deleteRestartPod(ctx context.Context, key string, pod *core
 	if err != nil {
 		return fmt.Errorf("deleting pod %s/%s: %w", pod.Namespace, pod.Name, err)
 	}
-	c.restartExpectations.ExpectDeletion(key, uid)
 	return nil
 }
 

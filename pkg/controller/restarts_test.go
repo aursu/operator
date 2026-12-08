@@ -17,7 +17,9 @@
 package controller
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"testing"
 
@@ -25,7 +27,11 @@ import (
 	"github.com/minio/operator/pkg/restarts"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 func restartTemplate(image string) corev1.PodTemplateSpec {
@@ -272,6 +278,46 @@ func TestBlockerList(t *testing.T) {
 	}
 	if message != "StatefulSet t1-kes is not updated and Ready; health is \"yellow\"" {
 		t.Errorf("message %q", message)
+	}
+}
+
+// TestDeleteRestartPodObservedFirst: the informer reports the pod gone
+// before Delete returns, as for an unscheduled pod. The deletion must not
+// stay expected until the ttl.
+func TestDeleteRestartPodObservedFirst(t *testing.T) {
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Name: "t1-pool-0-0", Namespace: "ns", UID: "uid-a",
+		Labels: map[string]string{miniov2.TenantLabel: "t1"},
+	}}
+	tests := []struct {
+		name    string
+		err     error
+		wantErr bool
+	}{
+		{"deleted", nil, false},
+		{"already gone", k8serrors.NewNotFound(corev1.Resource("pods"), pod.Name), false},
+		{"another pod of that name", k8serrors.NewConflict(corev1.Resource("pods"), pod.Name, nil), false},
+		{"failed", k8serrors.NewInternalError(errors.New("etcd")), true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client := fake.NewSimpleClientset(pod.DeepCopy())
+			c := &Controller{kubeClientSet: client, restartExpectations: restarts.NewExpectations(restarts.DefaultExpectationsTTL)}
+			client.PrependReactor("delete", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+				if tt.err != nil {
+					return true, nil, tt.err
+				}
+				c.observePodDeletion(pod)
+				return false, nil, nil
+			})
+			err := c.deleteRestartPod(context.Background(), "ns/t1", pod)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("deleteRestartPod() error %v, want error %v", err, tt.wantErr)
+			}
+			if !c.restartExpectations.Satisfied("ns/t1") {
+				t.Error("deletion still expected")
+			}
+		})
 	}
 }
 

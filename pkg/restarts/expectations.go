@@ -50,7 +50,11 @@ func NewExpectations(ttl time.Duration) *Expectations {
 	}
 }
 
-// ExpectDeletion records that the pod uid of tenant key was deleted.
+// ExpectDeletion records that the pod uid of tenant key is being deleted.
+// Call it before the delete request: the informer may report the pod gone
+// before the request returns (an unscheduled pod goes at once), and a
+// deletion recorded after its observation would wait out the ttl. When the
+// request fails, call ForgetDeletion.
 func (e *Expectations) ExpectDeletion(key string, uid types.UID) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -69,6 +73,12 @@ func (e *Expectations) DeletionObserved(key string, uid types.UID) {
 	if len(e.pending[key]) == 0 {
 		delete(e.pending, key)
 	}
+}
+
+// ForgetDeletion drops a deletion of pod uid of tenant key that was expected
+// but not made: the delete request failed.
+func (e *Expectations) ForgetDeletion(key string, uid types.UID) {
+	e.DeletionObserved(key, uid)
 }
 
 // Pending returns whether a deletion of pod uid of tenant key is still

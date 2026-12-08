@@ -47,6 +47,11 @@ func TestExpectations(t *testing.T) {
 	if !e.Satisfied("ns/t1") {
 		t.Fatal("all deletions observed but not satisfied")
 	}
+	e.ExpectDeletion("ns/t1", "uid-d")
+	e.ForgetDeletion("ns/t1", "uid-d")
+	if !e.Satisfied("ns/t1") {
+		t.Fatal("forgotten deletion still pending")
+	}
 	// Observing an unknown pod is harmless.
 	e.DeletionObserved("ns/t1", "uid-z")
 
