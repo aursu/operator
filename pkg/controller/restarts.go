@@ -18,6 +18,8 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -94,7 +96,11 @@ type restartView struct {
 // the template the Tenant asks for. A non-zero requeue means the restart is
 // not finished, or waits: the caller returns and syncs the tenant again
 // later. Zero means every pod runs the target, and the sync goes on.
-func (c *Controller) syncRestarts(ctx context.Context, tenant *miniov2.Tenant, pools []restartPool, tenantConfiguration map[string][]byte) (time.Duration, error) {
+//
+// expanding: a pool was added and its servers wait for the others to restart
+// with the new arguments. The tenant's health does not hold that restart
+// back: it is not green until it is done.
+func (c *Controller) syncRestarts(ctx context.Context, tenant *miniov2.Tenant, pools []restartPool, tenantConfiguration map[string][]byte, expanding bool) (time.Duration, error) {
 	key := tenant.Namespace + "/" + tenant.Name
 	if !c.restartExpectations.Satisfied(key) {
 		// pods just deleted are still in the informer cache
@@ -134,48 +140,56 @@ func (c *Controller) syncRestarts(ctx context.Context, tenant *miniov2.Tenant, p
 		return 0, nil
 	}
 
-	blockers := c.restartPreconditions(tenant, pools, view).Check()
+	preconditions := c.restartPreconditions(tenant, pools, view)
+	preconditions.Expanding = expanding
+	blockers := preconditions.Check()
 	broken := brokenPods(view.states)
 
 	if !view.written {
-		if sameTarget && status.Phase == miniov2.RestartPhasePrePulling {
-			done, message, err := c.prePullDone(ctx, tenant, view.target)
+		// Nothing is written while a precondition holds, also not after a
+		// pre-pull: under OnDelete a pod that starts for any reason takes
+		// the template that is written. Pods that cannot start are the
+		// exception: they need it.
+		if len(blockers) > 0 && len(broken) == 0 {
+			return c.restartBlocked(ctx, tenant, view, blockers)
+		}
+		prePulling := sameTarget && status.Phase == miniov2.RestartPhasePrePulling
+		if !prePulling {
+			// once per target, before the pre-pull
+			if err := c.validateRestart(ctx, view); err != nil {
+				return c.restartFailed(ctx, tenant, view, "RestartValidationFailed",
+					fmt.Sprintf("The new pod template is not accepted: %v", err))
+			}
+		}
+		if image, nodes := prePullNeeded(view); len(nodes) > 0 {
+			done, message, err := c.prePull(ctx, tenant, view, image, nodes)
+			if k8serrors.IsForbidden(err) {
+				return c.restartFailed(ctx, tenant, view, "RestartPrePullRefused",
+					fmt.Sprintf("The pods that pull %s before the restart are not accepted: %v", image, err))
+			}
 			if err != nil {
 				return 0, err
 			}
 			if !done {
-				if message != status.Message {
+				if !prePulling {
+					c.recorder.Event(tenant, corev1.EventTypeNormal, "RestartPrePulling",
+						fmt.Sprintf("Pulling %s on %d nodes before the restart to %s", image, len(nodes), view.target))
+				}
+				if !prePulling || message != status.Message {
 					if _, err := c.setRestartStatus(ctx, tenant, view, miniov2.RestartPhasePrePulling, nil, message); err != nil {
 						return 0, err
 					}
 				}
 				return restartProgressRequeue, nil
 			}
-		} else {
-			if len(blockers) > 0 && len(broken) == 0 {
-				return c.restartBlocked(ctx, tenant, view, blockers)
-			}
-			if err := c.validateRestart(ctx, view); err != nil {
-				msg := fmt.Sprintf("The new pod template is not accepted: %v", err)
-				c.recorder.Event(tenant, corev1.EventTypeWarning, "RestartValidationFailed", msg)
-				if _, err := c.setRestartStatus(ctx, tenant, view, miniov2.RestartPhaseFailed, nil, msg); err != nil {
-					return 0, err
-				}
-				return restartFailedRequeue, nil
-			}
-			if image, nodes := prePullNeeded(view); len(nodes) > 0 {
-				if err := c.createPrePullPods(ctx, tenant, view, image, nodes); err != nil {
-					return 0, err
-				}
-				c.recorder.Event(tenant, corev1.EventTypeNormal, "RestartPrePulling",
-					fmt.Sprintf("Pulling %s on %d nodes before the restart to %s", image, len(nodes), view.target))
-				if _, err := c.setRestartStatus(ctx, tenant, view, miniov2.RestartPhasePrePulling, nil, ""); err != nil {
-					return 0, err
-				}
-				return restartProgressRequeue, nil
-			}
 		}
 		if err := c.writePoolTemplates(ctx, view); err != nil {
+			if k8serrors.IsConflict(err) {
+				// The StatefulSet in the cache is behind (one just created has
+				// its status written by now): the next sync has it, without
+				// the queue's backoff for an error.
+				return time.Second, nil
+			}
 			return 0, err
 		}
 		if err := c.deletePrePullPods(ctx, tenant); err != nil {
@@ -414,6 +428,18 @@ func (c *Controller) restartBlocked(ctx context.Context, tenant *miniov2.Tenant,
 	return restartBlockedRequeue, nil
 }
 
+// restartFailed records why the restart cannot start and tries again later.
+func (c *Controller) restartFailed(ctx context.Context, tenant *miniov2.Tenant, view *restartView, reason, message string) (time.Duration, error) {
+	status := tenant.Status.Restart
+	if status == nil || status.Target != view.target || status.Phase != miniov2.RestartPhaseFailed || status.Message != message {
+		c.recorder.Event(tenant, corev1.EventTypeWarning, reason, message)
+	}
+	if _, err := c.setRestartStatus(ctx, tenant, view, miniov2.RestartPhaseFailed, nil, message); err != nil {
+		return 0, err
+	}
+	return restartFailedRequeue, nil
+}
+
 func blockerList(blockers map[restarts.Blocker]string) ([]string, string) {
 	names := make([]string, 0, len(blockers))
 	for b := range blockers {
@@ -468,21 +494,84 @@ func (c *Controller) setRestartStatus(ctx context.Context, tenant *miniov2.Tenan
 		if base, err = c.minioClientSet.MinioV2().Tenants(tenant.Namespace).Get(ctx, tenant.Name, metav1.GetOptions{}); err != nil {
 			return tenant, err
 		}
+		if base.Generation != tenant.Generation {
+			return tenant, errTenantChanged
+		}
 	}
 }
 
 // validateRestart asks the API server, without writing, whether a pod from
 // each new template would be accepted: Pod Security, quotas, webhooks.
+//
+// The dry run asks for one pod more than the tenant has, so a quota with no
+// room for it refuses the pod although the restart only replaces pods. The
+// quota is the last admission step: a refusal by it means everything else
+// accepted the pod. It is not an error when the restart re-creates no pod of
+// the pool with other resources than it has now (replacesPodsAlike).
 func (c *Controller) validateRestart(ctx context.Context, view *restartView) error {
 	for _, name := range sortedNames(view.desired) {
 		pod := checkPod(view.desired[name])
-		if _, err := c.kubeClientSet.CoreV1().Pods(pod.Namespace).Create(ctx, pod, metav1.CreateOptions{
+		_, err := c.kubeClientSet.CoreV1().Pods(pod.Namespace).Create(ctx, pod, metav1.CreateOptions{
 			DryRun: []string{metav1.DryRunAll},
-		}); err != nil {
-			return fmt.Errorf("pool StatefulSet %s: %w", name, err)
+		})
+		if err == nil {
+			continue
 		}
+		if quotaExceeded(err) && replacesPodsAlike(view, name) {
+			klog.V(2).Infof("restart of StatefulSet %s/%s: the quota has no room for one more pod; the restart replaces pods with the same resources: %v",
+				pod.Namespace, name, err)
+			continue
+		}
+		return fmt.Errorf("pool StatefulSet %s: %w", name, err)
 	}
 	return nil
+}
+
+// quotaExceeded reports whether a create was refused by a ResourceQuota for
+// lack of room (the quota admission plugin's "exceeded quota: ...").
+func quotaExceeded(err error) bool {
+	return k8serrors.IsForbidden(err) && strings.Contains(err.Error(), "exceeded quota")
+}
+
+// replacesPodsAlike reports whether the restart re-creates the pods of the
+// pool StatefulSet name with the resources they have now: every outdated pod
+// of it was created from a template with the same resource requirements as
+// the new one. Then the namespace's quota usage is the same after it.
+func replacesPodsAlike(view *restartView, name string) bool {
+	desired := view.desired[name]
+	if desired == nil {
+		return false
+	}
+	want := podResources(&desired.Spec.Template)
+	for _, s := range view.states {
+		if s.Class == restarts.ClassNone {
+			continue
+		}
+		if ss := statefulSetOf(view, s.Pod); ss == nil || ss.Name != name {
+			continue
+		}
+		if s.Template == nil || !equality.Semantic.DeepEqual(podResources(s.Template), want) {
+			return false
+		}
+	}
+	return true
+}
+
+// podResources is what a quota counts of a pod template: the resource
+// requirements of every container, the pod overhead and the runtime class.
+func podResources(template *corev1.PodTemplateSpec) map[string]interface{} {
+	resources := map[string]interface{}{
+		"overhead": template.Spec.Overhead,
+		"runtime":  template.Spec.RuntimeClassName,
+		"priority": template.Spec.PriorityClassName,
+	}
+	for _, ctr := range template.Spec.InitContainers {
+		resources["init/"+ctr.Name] = ctr.Resources
+	}
+	for _, ctr := range template.Spec.Containers {
+		resources["container/"+ctr.Name] = ctr.Resources
+	}
+	return resources
 }
 
 // checkPod is the pod the StatefulSet would create as its first replica,
@@ -557,7 +646,7 @@ func minioImage(template *corev1.PodTemplateSpec) string {
 }
 
 // prePullPod is a pod that pulls image on node and exits.
-func prePullPod(tenant *miniov2.Tenant, template *corev1.PodTemplateSpec, target, image, node string, index int) *corev1.Pod {
+func prePullPod(tenant *miniov2.Tenant, template *corev1.PodTemplateSpec, target, image, node string) *corev1.Pod {
 	limits := corev1.ResourceList{
 		corev1.ResourceCPU:    resource.MustParse("100m"),
 		corev1.ResourceMemory: resource.MustParse("128Mi"),
@@ -570,7 +659,7 @@ func prePullPod(tenant *miniov2.Tenant, template *corev1.PodTemplateSpec, target
 	}
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      fmt.Sprintf("%s-prepull-%s-%d", tenant.Name, target[:8], index),
+			Name:      prePullPodName(tenant, target, node),
 			Namespace: tenant.Namespace,
 			Labels: map[string]string{
 				prePullLabel:                    tenant.Name,
@@ -604,63 +693,125 @@ func prePullPod(tenant *miniov2.Tenant, template *corev1.PodTemplateSpec, target
 	}
 }
 
-func (c *Controller) createPrePullPods(ctx context.Context, tenant *miniov2.Tenant, view *restartView, image string, nodes []string) error {
-	template := &view.desired[sortedNames(view.desired)[0]].Spec.Template
-	for i, node := range nodes {
-		pod := prePullPod(tenant, template, view.target, image, node, i)
-		if _, err := c.kubeClientSet.CoreV1().Pods(tenant.Namespace).Create(ctx, pod, metav1.CreateOptions{}); err != nil && !k8serrors.IsAlreadyExists(err) {
-			return fmt.Errorf("pre-pull pod %s: %w", pod.Name, err)
-		}
-	}
-	return nil
+// prePullPodName names the pre-pull pod of target on node: the same for a
+// node in every sync, whatever the other nodes are.
+func prePullPodName(tenant *miniov2.Tenant, target, node string) string {
+	sum := sha256.Sum256([]byte(node))
+	return fmt.Sprintf("%s-prepull-%s-%s", tenant.Name, target[:8], hex.EncodeToString(sum[:])[:8])
 }
 
-// prePullDone reports whether every pre-pull pod of target has pulled its
-// image: its container ran, whatever its exit code. While not, message names
-// the pods whose pull fails.
-func (c *Controller) prePullDone(ctx context.Context, tenant *miniov2.Tenant, target string) (bool, string, error) {
-	pods, err := c.kubeClientSet.CoreV1().Pods(tenant.Namespace).List(ctx, metav1.ListOptions{
-		LabelSelector: labels.Set{prePullLabel: tenant.Name, miniov2.RestartTargetAnnotation: target}.String(),
+const (
+	// prePullRetry is how long a pre-pull pod that failed without pulling
+	// (refused by its node's kubelet, evicted) stays before it is replaced.
+	prePullRetry = time.Minute
+	// prePullSlow is after how long a pre-pull pod that has not started is
+	// named in the status.
+	prePullSlow = 5 * time.Minute
+)
+
+// prePull makes sure a pre-pull pod of the target is on every node of nodes
+// and reports whether each has pulled the image. Until then message names
+// the pods that fail or take long. A pod that failed without pulling is
+// replaced after prePullRetry; one whose node is gone is deleted by the pod
+// garbage collector, and its node is no longer in nodes.
+func (c *Controller) prePull(ctx context.Context, tenant *miniov2.Tenant, view *restartView, image string, nodes []string) (bool, string, error) {
+	list, err := c.kubeClientSet.CoreV1().Pods(tenant.Namespace).List(ctx, metav1.ListOptions{
+		LabelSelector: labels.Set{prePullLabel: tenant.Name, miniov2.RestartTargetAnnotation: view.target}.String(),
 	})
 	if err != nil {
 		return false, "", err
 	}
-	if len(pods.Items) == 0 {
-		// gone (deleted by hand): pull again
-		return false, "", c.clearRestartPhase(ctx, tenant)
+	now := time.Now()
+	byNode := map[string]*corev1.Pod{}
+	for i := range list.Items {
+		byNode[list.Items[i].Spec.NodeName] = &list.Items[i]
 	}
-	done := true
-	var failing []string
-	for _, pod := range pods.Items {
-		pulled := false
-		for _, status := range pod.Status.ContainerStatuses {
-			if status.State.Terminated != nil || status.State.Running != nil {
-				pulled = true
+	template := &view.desired[sortedNames(view.desired)[0]].Spec.Template
+	for _, node := range nodes {
+		pod := byNode[node]
+		if pod != nil && pod.DeletionTimestamp == nil && prePullFailed(pod) && now.Sub(pod.CreationTimestamp.Time) > prePullRetry {
+			uid := pod.UID
+			if err := c.kubeClientSet.CoreV1().Pods(pod.Namespace).Delete(ctx, pod.Name, metav1.DeleteOptions{
+				Preconditions: &metav1.Preconditions{UID: &uid},
+			}); err != nil && !k8serrors.IsNotFound(err) {
+				return false, "", err
 			}
-			if w := status.State.Waiting; w != nil && (w.Reason == "ErrImagePull" || w.Reason == "ImagePullBackOff" || w.Reason == "InvalidImageName") {
-				failing = append(failing, fmt.Sprintf("%s on %s: %s", pod.Name, pod.Spec.NodeName, w.Reason))
-			}
+			continue
 		}
-		if !pulled {
-			done = false
+		if pod != nil {
+			continue
+		}
+		pod = prePullPod(tenant, template, view.target, image, node)
+		if _, err := c.kubeClientSet.CoreV1().Pods(tenant.Namespace).Create(ctx, pod, metav1.CreateOptions{}); err != nil && !k8serrors.IsAlreadyExists(err) {
+			return false, "", fmt.Errorf("pre-pull pod %s: %w", pod.Name, err)
 		}
 	}
-	sort.Strings(failing)
-	return done, strings.Join(failing, "; "), nil
+	done, message := prePullProgress(list.Items, nodes, now)
+	return done, message, nil
 }
 
-// clearRestartPhase drops status.restart, so that the next sync starts over.
-func (c *Controller) clearRestartPhase(ctx context.Context, tenant *miniov2.Tenant) error {
-	update := tenant.DeepCopy()
-	update.Spec = miniov2.TenantSpec{}
-	update.Status.Restart = nil
-	t, err := c.minioClientSet.MinioV2().Tenants(tenant.Namespace).UpdateStatus(ctx, update, metav1.UpdateOptions{})
-	if err != nil {
-		return err
+// prePullPulled reports whether the pod's container ran, whatever its exit
+// code: the image is on the node.
+func prePullPulled(pod *corev1.Pod) bool {
+	for _, status := range pod.Status.ContainerStatuses {
+		if status.State.Terminated != nil || status.State.Running != nil {
+			return true
+		}
 	}
-	t.EnsureDefaults()
-	*tenant = *t
-	return nil
+	return false
+}
+
+// prePullFailed reports whether the pod ended without pulling: its node's
+// kubelet refused it (OutOfcpu, OutOfpods, ...) or evicted it.
+func prePullFailed(pod *corev1.Pod) bool {
+	return pod.Status.Phase == corev1.PodFailed && !prePullPulled(pod)
+}
+
+// prePullProgress reports whether a pre-pull pod has pulled the image on
+// every node of nodes, and names the pods that fail or take long.
+func prePullProgress(pods []corev1.Pod, nodes []string, now time.Time) (bool, string) {
+	byNode := map[string]*corev1.Pod{}
+	for i := range pods {
+		byNode[pods[i].Spec.NodeName] = &pods[i]
+	}
+	done := true
+	var problems []string
+	for _, node := range nodes {
+		pod := byNode[node]
+		if pod == nil {
+			done = false
+			continue
+		}
+		if prePullPulled(pod) {
+			continue
+		}
+		done = false
+		switch {
+		case prePullFailed(pod):
+			reason := pod.Status.Reason
+			if reason == "" {
+				reason = "Failed"
+			}
+			problems = append(problems, fmt.Sprintf("%s on %s: %s", pod.Name, node, reason))
+		case prePullWaiting(pod) != "":
+			problems = append(problems, fmt.Sprintf("%s on %s: %s", pod.Name, node, prePullWaiting(pod)))
+		case now.Sub(pod.CreationTimestamp.Time) > prePullSlow:
+			problems = append(problems, fmt.Sprintf("%s on %s: not started for %s", pod.Name, node,
+				now.Sub(pod.CreationTimestamp.Time).Round(time.Minute)))
+		}
+	}
+	sort.Strings(problems)
+	return done, strings.Join(problems, "; ")
+}
+
+// prePullWaiting returns why the pod's pull fails, "" when it does not.
+func prePullWaiting(pod *corev1.Pod) string {
+	for _, status := range pod.Status.ContainerStatuses {
+		if w := status.State.Waiting; w != nil && (w.Reason == "ErrImagePull" || w.Reason == "ImagePullBackOff" || w.Reason == "InvalidImageName") {
+			return w.Reason
+		}
+	}
+	return ""
 }
 
 // deletePrePullPods removes every pre-pull pod of the tenant.

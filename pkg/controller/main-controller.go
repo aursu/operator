@@ -448,9 +448,14 @@ func leaderRun(ctx context.Context, c *Controller, threadiness int, notification
 	// Start the informer factories to begin populating the informer caches
 	klog.Info("Starting Tenant controller")
 
+	// The pods too: a sync that sees no pods takes every pod for restarted.
+	// It would write a pending change past its preconditions and its
+	// pre-pull, and delete the rendered configuration the pods still mount.
+	go c.StartPodInformer(ctx)
+
 	// Wait for the caches to be synced before starting workers
 	klog.Info("Waiting for informer caches to sync")
-	if ok := cache.WaitForCacheSync(ctx.Done(), c.statefulSetListerSynced, c.deploymentListerSynced, c.tenantsSynced, c.policyBindingListerSynced, c.secretListerSynced); !ok {
+	if ok := cache.WaitForCacheSync(ctx.Done(), c.statefulSetListerSynced, c.deploymentListerSynced, c.tenantsSynced, c.policyBindingListerSynced, c.secretListerSynced, c.podInformer.HasSynced); !ok {
 		panic("failed to wait for caches to sync")
 	}
 
@@ -464,7 +469,6 @@ func leaderRun(ctx context.Context, c *Controller, threadiness int, notification
 
 	// Launch a goroutine to monitor all Tenants
 	go c.recurrentTenantStatusMonitor(ctx)
-	go c.StartPodInformer(ctx)
 
 	// 2) we need to make sure we have STS API certificates (if enabled)
 	if IsSTSEnabled() {
@@ -805,14 +809,12 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 
 	// get combined configurations (tenant.env and tenant.Configuration) for tenant
 	tenantConfiguration, err := c.getTenantCredentials(ctx, tenant)
-	if err != nil {
-		if errors.Is(err, ErrEmptyRootCredentials) {
-			if _, err2 := c.updateTenantStatus(ctx, tenant, err.Error(), 0); err2 != nil {
-				klog.V(2).Info(err2.Error())
-			}
-			c.recorder.Event(tenant, corev1.EventTypeWarning, "MissingCreds", "Tenant is missing root credentials")
-			return WrapResult(Result{}, nil)
-		}
+	// No root credentials: a tenant with no configuration rendered so far
+	// whose configuration Secret does not carry them. The configuration
+	// below says in the status what is missing; when it renders, they are
+	// read again, from it.
+	missingCredentials := errors.Is(err, ErrEmptyRootCredentials)
+	if err != nil && !missingCredentials {
 		if k8serrors.IsNotFound(err) {
 			// if secret is not found, send event
 			c.recorder.Event(tenant, corev1.EventTypeWarning, "NotFound", err.Error())
@@ -820,9 +822,12 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 		return WrapResult(Result{}, err)
 	}
 	// Check if we are decommissioning a pool before we ensure defaults, as that would populate a defaulted pool name
-	tenant, err = c.checkForPoolDecommission(ctx, key, tenant, tenantConfiguration)
-	if err != nil {
-		return WrapResult(Result{}, err)
+	// (it calls the tenant: not without credentials)
+	if !missingCredentials {
+		tenant, err = c.checkForPoolDecommission(ctx, key, tenant, tenantConfiguration)
+		if err != nil {
+			return WrapResult(Result{}, err)
+		}
 	}
 
 	tenant.EnsureDefaults()
@@ -842,11 +847,27 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 	// change of the tenant's Secrets only when confirmed (fork note 27)
 	tenantConfig, err := c.syncConfiguration(ctx, tenant)
 	if errors.Is(err, errConfigurationNotRendered) {
+		if missingCredentials {
+			c.missingCredentials(ctx, tenant)
+		}
 		// a change of the Tenant or of its Secrets syncs it again
 		return WrapResult(Result{}, nil)
 	}
+	if errors.Is(err, errTenantChanged) {
+		return WrapResult(Result{RequeueAfter: time.Second}, nil)
+	}
 	if err != nil {
 		return WrapResult(Result{}, err)
+	}
+	if missingCredentials {
+		// from the configuration just rendered
+		if tenantConfiguration, err = c.getTenantCredentials(ctx, tenant); err != nil {
+			if errors.Is(err, ErrEmptyRootCredentials) {
+				c.missingCredentials(ctx, tenant)
+				return WrapResult(Result{}, nil)
+			}
+			return WrapResult(Result{}, err)
+		}
 	}
 
 	// AutoCertEnabled verification is used to manage the tenant migration between v1 and v2
@@ -1073,6 +1094,22 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 		images = append(images, ss.Spec.Template.Spec.Containers[0].Image)
 	}
 
+	// With Operator-driven restarts (the default) the Operator brings the pods
+	// to the Tenant's template itself, after the pool loop below (fork note
+	// 22). The in-process restart for a new pool, the image guard, MinIO's
+	// in-place update and the template write below are the RollingUpdate
+	// path.
+	restartsByOperator := tenant.RestartsByOperator()
+	// expanding: a pool was added to an initialized tenant and its servers
+	// wait for the others to restart with the new arguments.
+	expanding := false
+	anyInitialized := false
+	for _, poolStatus := range tenant.Status.Pools {
+		if poolStatus.State == miniov2.PoolInitialized {
+			anyInitialized = true
+		}
+	}
+
 	var initializedPool miniov2.Pool
 	// validate each pool if it's initialized, and mark it if it is.
 	for _, pool := range tenant.Spec.Pools {
@@ -1086,6 +1123,17 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 		// get a pod for the established statefulset
 		if poolStatus.State == miniov2.PoolInitialized {
 			initializedPool = pool
+			continue
+		}
+
+		if restartsByOperator && anyInitialized {
+			// The servers' arguments are in the rendered configuration, so the
+			// expansion is a change of the pod templates of the class Servers:
+			// syncRestarts restarts the initialized pools, once, with the new
+			// arguments. An in-process restart here would only restart them
+			// with the arguments they have (fork note 28). The pool stays
+			// uninitialized until that restart is done.
+			expanding = true
 			continue
 		}
 
@@ -1126,7 +1174,7 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 
 	// wait here until all pools are initialized, so we can continue with updating versions and the existingSS resources.
 	for _, poolStatus := range tenant.Status.Pools {
-		if poolStatus.State != miniov2.PoolInitialized {
+		if poolStatus.State != miniov2.PoolInitialized && !expanding {
 			// at least 1 is not initialized, stop here until they all are.
 			return WrapResult(Result{}, errors.New("Waiting for all pools to initialize"))
 		}
@@ -1153,13 +1201,9 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 		}
 	}
 
-	// With Operator-driven restarts (the default) the Operator brings the pods
-	// to the Tenant's template itself, after the pool loop below: pools on
-	// different images are a restart in progress, resumed from its target, and
-	// an image change is a restart like any other (fork note 22). The image
-	// guard, MinIO's in-place update and the template write below are the
-	// RollingUpdate path.
-	restartsByOperator := tenant.RestartsByOperator()
+	// With Operator-driven restarts, pools on different images are a restart in
+	// progress, resumed from its target, and an image change is a restart like
+	// any other (fork note 22).
 
 	// compare all the images across all pools, they should always be the same.
 	compareImage := ""
@@ -1422,12 +1466,21 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 	}
 
 	if restartsByOperator {
-		requeue, err := c.syncRestarts(ctx, tenant, restartPools, tenantConfiguration)
+		requeue, err := c.syncRestarts(ctx, tenant, restartPools, tenantConfiguration, expanding)
+		if errors.Is(err, errTenantChanged) {
+			return WrapResult(Result{RequeueAfter: time.Second}, nil)
+		}
 		if err != nil {
 			return WrapResult(Result{}, err)
 		}
 		if requeue > 0 {
 			return WrapResult(Result{RequeueAfter: requeue}, nil)
+		}
+		if expanding {
+			// every pod runs the configuration with the new pool
+			if tenant, err = c.poolsInitialized(ctx, tenant); err != nil {
+				return WrapResult(Result{}, err)
+			}
 		}
 	}
 

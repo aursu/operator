@@ -33,8 +33,10 @@ import (
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes/fake"
 	appslisters "k8s.io/client-go/listers/apps/v1"
+	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/record"
 	queue "k8s.io/client-go/util/workqueue"
@@ -249,6 +251,41 @@ func TestSyncConfiguration(t *testing.T) {
 	}
 	if !hasEvent(drain(recorder), "ConfigurationInvalid") {
 		t.Error("no ConfigurationInvalid event")
+	}
+}
+
+// The Tenant's spec changed while the sync ran: the status write ends the
+// sync instead of taking the new spec into it. A change of the status or the
+// metadata only is retried.
+func TestSetConfigurationStatusTenantChanged(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		generation int64
+		wantErr    error
+	}{
+		{"spec changed", 2, errTenantChanged},
+		{"status changed only", 1, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tenant := configTenant()
+			tenant.Generation = 1
+			latest := tenant.DeepCopy()
+			latest.Generation = tt.generation
+			client := miniofake.NewSimpleClientset(latest)
+			conflicts := 0
+			client.PrependReactor("update", "tenants", func(k8stesting.Action) (bool, runtime.Object, error) {
+				if conflicts == 0 {
+					conflicts++
+					return true, nil, k8serrors.NewConflict(schema.GroupResource{Resource: "tenants"}, "t1", errors.New("changed"))
+				}
+				return false, nil, nil
+			})
+			c := &Controller{minioClientSet: client}
+			_, err := c.setConfigurationStatus(context.Background(), tenant, &miniov2.ConfigurationStatus{Applied: "0123456789abcdef"})
+			if !errors.Is(err, tt.wantErr) || (tt.wantErr == nil && err != nil) {
+				t.Errorf("error %v, want %v", err, tt.wantErr)
+			}
+		})
 	}
 }
 

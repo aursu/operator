@@ -42,6 +42,11 @@ import (
 // an event. A change of the Tenant or of one of its Secrets syncs it again.
 var errConfigurationNotRendered = errors.New("no configuration could be rendered")
 
+// errTenantChanged ends a sync: the Tenant's spec changed while it ran. What
+// it has rendered and classified belongs to the spec it started with, and
+// must not be combined with the new one. The change syncs the tenant again.
+var errTenantChanged = errors.New("the Tenant changed during the sync")
+
 // tenantConfiguration is the configuration one sync puts into the pod
 // templates (fork note 27).
 type tenantConfiguration struct {
@@ -178,6 +183,9 @@ func (c *Controller) setConfigurationStatus(ctx context.Context, tenant *miniov2
 		}
 		if base, err = c.minioClientSet.MinioV2().Tenants(tenant.Namespace).Get(ctx, tenant.Name, metav1.GetOptions{}); err != nil {
 			return tenant, err
+		}
+		if base.Generation != tenant.Generation {
+			return tenant, errTenantChanged
 		}
 	}
 }
