@@ -22,7 +22,8 @@
 #     and going back to the old image leaves the pods alone;
 #   - another reference of the same binary (class ServersImage) replaces
 #     every pod at once;
-#   - v1.min.io/restarts: statefulset goes back to RollingUpdate.
+#   - v1.min.io/restarts: statefulset goes back to RollingUpdate, where an
+#     image change still tries MinIO's in-place update first (fork note 23).
 # This script requires: kubectl, kind, jq.
 
 SCRIPT_DIR=$(dirname "$0")
@@ -96,6 +97,24 @@ function stop_sampler() {
   kill "$sampler_pid" 2>/dev/null || true
   wait "$sampler_pid" 2>/dev/null || true
   sort -n "$sampler_file" | tail -n 1
+}
+
+# usage: wait_pods_image <image> <number of pods>
+function wait_pods_image() {
+  local n
+  for _ in $(seq 1 120); do
+    n=$(kubectl -n "$namespace" get pods -l "$tenant_selector" -o json |
+      jq --arg img "$1" '[.items[] | select(.metadata.deletionTimestamp == null and
+        any(.spec.containers[]; .name == "minio" and .image == $img) and
+        (.status.conditions // [] | any(.type == "Ready" and .status == "True")))] | length')
+    if [[ $n == "$2" ]]; then
+      echo "wait_pods_image(): $2 Ready pods on $1"
+      return 0
+    fi
+    sleep 5
+  done
+  print_tenant_diagnostics "$namespace" "$tenant_selector"
+  die "the pods did not all get $1 (have $n of $2)"
 }
 
 function main() {
@@ -220,6 +239,20 @@ function main() {
   done
   kubectl -n "$namespace" get statefulsets -l "$tenant_selector" -o jsonpath='{.items[*].spec.updateStrategy.type}' |
     grep -qx 'RollingUpdate RollingUpdate' || die "the StatefulSets did not go back to RollingUpdate"
+  check_tenant_status "$namespace" "$tenant"
+
+  echo "* RollingUpdate path: an image change tries MinIO's in-place update first"
+  try kubectl -n "$namespace" patch tenant "$tenant" --type=merge \
+    -p "{\"spec\":{\"image\":\"${TEST_MINIO_REPOSITORY}:${TEST_MINIO_TAG}\"}}"
+  for _ in $(seq 1 60); do
+    if kubectl -n "$namespace" get events --field-selector reason=InPlaceUpdateSkipped -o name | grep -q .; then
+      break
+    fi
+    sleep 2
+  done
+  kubectl -n "$namespace" get events --field-selector reason=InPlaceUpdateSkipped -o name | grep -q . ||
+    die "no InPlaceUpdateSkipped event on the RollingUpdate path"
+  wait_pods_image "${TEST_MINIO_REPOSITORY}:${TEST_MINIO_TAG}" 8
   check_tenant_status "$namespace" "$tenant"
 
   restart_events

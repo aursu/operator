@@ -121,19 +121,23 @@ function install_tenant_with_image() {
 # The fork's images carry no minio.minisig: the Operator must skip MinIO's
 # in-place update and say so, instead of failing on the missing file
 # (fork note 23).
-function check_inplace_update_skipped() {
-  echo "Checking that the in-place update was skipped"
+# The image change is a restart of the class ServersImage: the Operator
+# deletes every pod at once (fork notes 22, 25). MinIO's in-place update and
+# its InPlaceUpdateSkipped event belong to the RollingUpdate path
+# (v1.min.io/restarts: statefulset), checked by operator-restarts.sh.
+function check_restart_servers() {
+  echo "Checking that the Operator restarted every server at once"
   local waited=0
-  until kubectl -n $namespace get events --field-selector reason=InPlaceUpdateSkipped -o name | grep -q .; do
+  until kubectl -n $namespace get events --field-selector reason=RestartServers -o name | grep -q .; do
     if [ "$waited" -ge 120 ]; then
-      echo "No InPlaceUpdateSkipped event on the tenant after ${waited}s"
+      echo "No RestartServers event on the tenant after ${waited}s"
       kubectl -n $namespace get events --sort-by=.lastTimestamp | tail -n 30
       try false
     fi
     sleep 5
     waited=$((waited + 5))
   done
-  echo "Event InPlaceUpdateSkipped found"
+  echo "Event RestartServers found"
 }
 
 function main() {
@@ -159,7 +163,7 @@ function main() {
   
   check_tenant_status tenant-lite myminio
 
-  check_inplace_update_skipped
+  check_restart_servers
 
   download_dummy_data
 
