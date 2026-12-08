@@ -665,6 +665,12 @@ func NewPool(args *NewPoolArgs) *appsv1.StatefulSet {
 		},
 	}
 
+	// The Operator restarts the pods itself, in the way the change needs
+	// (fork note 22); the StatefulSet only creates missing pods.
+	if t.RestartsByOperator() {
+		ss.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
+	}
+
 	// Address issue https://github.com/kubernetes/kubernetes/issues/85332
 	if t.Spec.ImagePullSecret.Name != "" {
 		ss.Spec.Template.Spec.ImagePullSecrets = []corev1.LocalObjectReference{t.Spec.ImagePullSecret}

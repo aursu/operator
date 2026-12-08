@@ -115,8 +115,13 @@ func Classify(from, to *corev1.PodTemplateSpec) Class {
 	}
 	a.ObjectMeta = b.ObjectMeta
 
-	// The MinIO container: image, command line and environment.
-	if ac, bc := container(a.Spec.Containers, miniov2.MinIOServerName), container(b.Spec.Containers, miniov2.MinIOServerName); ac != nil && bc != nil {
+	// The MinIO container: image, command line and environment. A template
+	// without it is as unknown as a missing one.
+	ac, bc := container(a.Spec.Containers, miniov2.MinIOServerName), container(b.Spec.Containers, miniov2.MinIOServerName)
+	if (ac == nil) != (bc == nil) {
+		class = Combine(class, ClassServers)
+	}
+	if ac != nil && bc != nil {
 		if ac.Image != bc.Image {
 			class = Combine(class, ClassServersImage)
 		}
@@ -129,8 +134,14 @@ func Classify(from, to *corev1.PodTemplateSpec) Class {
 		ac.Image, ac.Command, ac.Args, ac.Env, ac.EnvFrom = bc.Image, bc.Command, bc.Args, bc.Env, bc.EnvFrom
 	}
 
-	// The configuration volume: another Secret is another configuration.
-	if av, bv := volume(a.Spec.Volumes, configurationVolume), volume(b.Spec.Volumes, configurationVolume); av != nil && bv != nil {
+	// The configuration volume: another Secret is another configuration, and
+	// so is a configuration added or removed (statefulsets.NewPool mounts
+	// it only when the tenant has one).
+	av, bv := volume(a.Spec.Volumes, configurationVolume), volume(b.Spec.Volumes, configurationVolume)
+	if (av == nil) != (bv == nil) {
+		class = Combine(class, ClassServers)
+	}
+	if av != nil && bv != nil {
 		if !equality.Semantic.DeepEqual(av.VolumeSource, bv.VolumeSource) {
 			class = Combine(class, ClassServers)
 		}
@@ -153,8 +164,8 @@ func Classify(from, to *corev1.PodTemplateSpec) Class {
 		}
 	}
 
-	// Whatever is left is a template change. A container or volume that is
-	// only in one of the two templates lands here too.
+	// Whatever is left is a template change. Any other container or volume
+	// that is only in one of the two templates lands here too.
 	if !equality.Semantic.DeepEqual(a.Spec, b.Spec) {
 		class = Combine(class, ClassTemplate)
 	}

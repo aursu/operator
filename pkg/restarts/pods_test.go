@@ -119,6 +119,20 @@ func TestUnstartable(t *testing.T) {
 		p.CreationTimestamp = metav1.NewTime(now.Add(-age))
 		return p
 	}
+	// The sidecar runs, so the pod is Running; the MinIO container waits.
+	minioWaiting := func(age time.Duration, reason string) *corev1.Pod {
+		p := podOn("p", "r")
+		p.CreationTimestamp = metav1.NewTime(now.Add(-age))
+		p.Status.ContainerStatuses = []corev1.ContainerStatus{
+			{Name: "minio", State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: reason}}},
+			{Name: "sidecar", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(now.Add(-age))}}},
+		}
+		return p
+	}
+	// The MinIO container exited once and is about to start again.
+	minioRestarting := minioWaiting(time.Hour, "ContainerCreating")
+	minioRestarting.Status.ContainerStatuses[0].RestartCount = 1
+	minioRestarting.Status.ContainerStatuses[0].LastTerminationState.Terminated = &corev1.ContainerStateTerminated{ExitCode: 137}
 	deleting := running(corev1.ConditionFalse, started.Add(-time.Second))
 	deleting.DeletionTimestamp = &metav1.Time{Time: now}
 	recent := running(corev1.ConditionFalse, now.Add(-2*time.Minute))
@@ -133,6 +147,11 @@ func TestUnstartable(t *testing.T) {
 		{"image pull back-off", waiting(false, "ImagePullBackOff"), true},
 		{"init config error", waiting(true, "CreateContainerConfigError"), true},
 		{"container creating", waiting(false, "ContainerCreating"), false},
+		{"image never pulled", waiting(false, "ErrImageNeverPull"), true},
+		{"run container error", waiting(false, "RunContainerError"), true},
+		{"running, minio not started briefly", minioWaiting(time.Minute, "ContainerCreating"), false},
+		{"running, minio not started too long", minioWaiting(10*time.Minute, "ContainerCreating"), true},
+		{"running, minio restarting", minioRestarting, false},
 		{"pending briefly", pending(time.Minute), false},
 		{"pending too long", pending(10 * time.Minute), true},
 		{"ready", running(corev1.ConditionTrue, started.Add(time.Minute)), false},

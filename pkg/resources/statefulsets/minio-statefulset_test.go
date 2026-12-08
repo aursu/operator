@@ -20,6 +20,7 @@ import (
 	"reflect"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -120,5 +121,36 @@ func TestSidecarReadinessProbe(t *testing.T) {
 	if p.InitialDelaySeconds != 0 || p.PeriodSeconds != 1 || p.FailureThreshold != 1 {
 		t.Errorf("initialDelay/period/failureThreshold = %d/%d/%d, want 0/1/1",
 			p.InitialDelaySeconds, p.PeriodSeconds, p.FailureThreshold)
+	}
+}
+
+// The pool StatefulSets are on OnDelete unless the Tenant keeps RollingUpdate
+// with the restarts annotation (fork note 22).
+func TestNewPoolUpdateStrategy(t *testing.T) {
+	t.Setenv(SidecarImageEnv, "example.com/operator-sidecar:test")
+	for _, tt := range []struct {
+		name        string
+		annotations map[string]string
+		want        appsv1.StatefulSetUpdateStrategyType
+	}{
+		{"default", nil, appsv1.OnDeleteStatefulSetStrategyType},
+		{"statefulset", map[string]string{miniov2.RestartsAnnotation: miniov2.RestartsStatefulSet}, ""},
+		{"other value", map[string]string{miniov2.RestartsAnnotation: "operator"}, appsv1.OnDeleteStatefulSetStrategyType},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			pool := miniov2.Pool{Name: "pool-0", Servers: 4, VolumesPerServer: 2}
+			tenant := &miniov2.Tenant{
+				ObjectMeta: metav1.ObjectMeta{Name: "t1", Namespace: "ns", Annotations: tt.annotations},
+				Spec: miniov2.TenantSpec{
+					Image:         "minio:v1",
+					Configuration: &corev1.LocalObjectReference{Name: "t1-env-configuration"},
+					Pools:         []miniov2.Pool{pool},
+				},
+			}
+			ss := NewPool(&NewPoolArgs{Tenant: tenant, Pool: &pool, PoolStatus: &miniov2.PoolStatus{}, ServiceName: "t1-hl"})
+			if got := ss.Spec.UpdateStrategy.Type; got != tt.want {
+				t.Errorf("update strategy %q, want %q", got, tt.want)
+			}
+		})
 	}
 }

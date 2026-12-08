@@ -130,7 +130,7 @@ function main() {
 
   # After opreator upgrade, there's a rolling restart
   echo "Waiting for rolling restart to complete"
-  kubectl -n tenant-lite rollout status sts/myminio-pool-0
+  wait_pool_settled tenant-lite myminio-pool-0 myminio
   
   check_tenant_status tenant-lite myminio
 

@@ -105,3 +105,9 @@ On media-gw, Go 1.27.4:
 - golangci-lint v2.15.0 reports 0 issues.
 - `go test -race ./pkg/restarts/`: ok, 92.9 % of statements covered.
 - The tests of `pkg/apis/...` and `pkg/controller/...` still pass.
+
+## Later
+
+A review found faults in `Classify`, `Unstartable`, `Preconditions`,
+`StatefulSetSettled` and the order of `ExpectDeletion`. They are fixed with
+PR B; see note 25, "Fixed after a review of the building blocks".

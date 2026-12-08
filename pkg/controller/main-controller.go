@@ -74,6 +74,7 @@ import (
 	informers "github.com/minio/operator/pkg/client/informers/externalversions/minio.min.io/v2"
 	stsInformers "github.com/minio/operator/pkg/client/informers/externalversions/sts.min.io/v1beta1"
 	"github.com/minio/operator/pkg/resources/statefulsets"
+	"github.com/minio/operator/pkg/restarts"
 )
 
 const (
@@ -189,6 +190,10 @@ type Controller struct {
 	// monitor pods in the cluster to update the health information
 	podInformer cache.SharedIndexInformer
 
+	// restartExpectations remember the pods deleted for a restart until the
+	// pod informer has seen them go (fork note 22)
+	restartExpectations *restarts.Expectations
+
 	// healthCheckQueue is a rate limited work queue. This is used to queue work to be
 	// processed instead of performing it as soon as a change happens. This
 	// means we can ensure we only process a fixed amount of resources at a
@@ -266,6 +271,7 @@ func NewController(
 		statefulSetLister:         statefulSetInformer.Lister(),
 		statefulSetListerSynced:   statefulSetInformer.Informer().HasSynced,
 		podInformer:               podInformer,
+		restartExpectations:       restarts.NewExpectations(restarts.DefaultExpectationsTTL),
 		deploymentLister:          deploymentInformer.Lister(),
 		deploymentListerSynced:    deploymentInformer.Informer().HasSynced,
 		tenantsSynced:             tenantInformer.Informer().HasSynced,
@@ -353,7 +359,10 @@ func NewController(
 			}
 			controller.handlePodChange(newObj)
 		},
-		DeleteFunc: controller.handlePodChange,
+		DeleteFunc: func(obj interface{}) {
+			controller.observePodDeletion(obj)
+			controller.handlePodChange(obj)
+		},
 	})
 
 	secretInformer.Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
@@ -1130,13 +1139,21 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 		}
 	}
 
+	// With Operator-driven restarts (the default) the Operator brings the pods
+	// to the Tenant's template itself, after the pool loop below: pools on
+	// different images are a restart in progress, resumed from its target, and
+	// an image change is a restart like any other (fork note 22). The image
+	// guard, MinIO's in-place update and the template write below are the
+	// RollingUpdate path.
+	restartsByOperator := tenant.RestartsByOperator()
+
 	// compare all the images across all pools, they should always be the same.
 	compareImage := ""
 	for i, image := range images {
 		if compareImage == "" {
 			compareImage = image
 		}
-		if compareImage != image {
+		if compareImage != image && !restartsByOperator {
 			if _, err = c.updateTenantStatus(ctx, tenant, StatusInconsistentMinIOVersions, totalAvailableReplicas); err != nil {
 				return WrapResult(Result{}, err)
 			}
@@ -1156,7 +1173,7 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 	if len(ssImages) > 1 {
 		ssImage = ssImages[1]
 	}
-	if specImage != ssImage && tenant.Status.CurrentState != StatusUpdatingMinIOVersion {
+	if specImage != ssImage && tenant.Status.CurrentState != StatusUpdatingMinIOVersion && !restartsByOperator {
 		if !tenant.MinIOHealthCheck(c.getTransport()) {
 			klog.Infof("%s is not running can't update image online", key)
 			return WrapResult(Result{}, ErrMinIONotReady)
@@ -1256,6 +1273,7 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 
 	// This loop will take care of updating the statefulset for each pool
 	recreating := false
+	var restartPools []restartPool
 	for _, pool := range tenant.Spec.Pools {
 		// Get the StatefulSet with the name specified in Tenant.status.pools[i].SSName
 		// if this index is in the status of pools use it, else capture the desired name in the status and store it
@@ -1310,8 +1328,9 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 		if err != nil {
 			return WrapResult(Result{}, err)
 		}
-		// if the pool doesn't match the spec
-		if !poolMatchesSS {
+		// if the pool doesn't match the spec (with Operator-driven restarts the
+		// template is written by syncRestarts, after validation)
+		if !poolMatchesSS && !restartsByOperator {
 			// for legacy reasons, if the zone label is present in SS we must carry it over
 			carryOverLabels := make(map[string]string)
 			if val, ok := existingStatefulSet.Spec.Template.ObjectMeta.Labels[miniov1.ZoneLabel]; ok {
@@ -1360,6 +1379,7 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 			recreating = true
 			continue
 		}
+		restartPools = append(restartPools, restartPool{pool: &pool, expected: expectedStatefulSet, live: existingStatefulSet})
 
 		// check if the system config has changed
 		// if changed, minio request the systemCfg must be the same to restart.
@@ -1371,7 +1391,7 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 		if err != nil {
 			return WrapResult(Result{}, err)
 		}
-		if !maps.Equal(expectedSystemCfg, existingSystemCfg) {
+		if !maps.Equal(expectedSystemCfg, existingSystemCfg) && !restartsByOperator {
 			// find all existing statefulSet pods and delete them
 			err = c.DeletePodsByStatefulSet(ctx, existingStatefulSet)
 			if err != nil {
@@ -1383,6 +1403,16 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 	if recreating {
 		// the deleted StatefulSets are created again by the next sync
 		return WrapResult(Result{RequeueAfter: 2 * time.Second}, nil)
+	}
+
+	if restartsByOperator {
+		requeue, err := c.syncRestarts(ctx, tenant, restartPools, tenantConfiguration)
+		if err != nil {
+			return WrapResult(Result{}, err)
+		}
+		if requeue > 0 {
+			return WrapResult(Result{RequeueAfter: requeue}, nil)
+		}
 	}
 
 	// Handle PVC expansion

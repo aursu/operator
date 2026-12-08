@@ -533,6 +533,14 @@ func (t *Tenant) BucketDNS() bool {
 	return (t.Spec.Features != nil && t.Spec.Features.BucketDNS)
 }
 
+// RestartsByOperator reports whether the Operator restarts the tenant's pods
+// after a change of their template, with the pool StatefulSets on OnDelete:
+// the default. The annotation RestartsAnnotation set to RestartsStatefulSet
+// keeps the StatefulSet's RollingUpdate (fork note 22).
+func (t *Tenant) RestartsByOperator() bool {
+	return t.Annotations[RestartsAnnotation] != RestartsStatefulSet
+}
+
 // HasKESEnabled checks if kes configuration is provided by user
 func (t *Tenant) HasKESEnabled() bool {
 	return t.Spec.KES != nil

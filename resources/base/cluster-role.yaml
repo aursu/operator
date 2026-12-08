@@ -94,6 +94,14 @@ rules:
       - watch
       - update
       - delete
+  # the pool pods' own revisions, for Operator-driven restarts (fork note 22)
+  - apiGroups:
+      - apps
+    resources:
+      - controllerrevisions
+    verbs:
+      - get
+      - list
   - apiGroups:
       - batch
     resources:

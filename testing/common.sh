@@ -772,6 +772,34 @@ function check_informer_bookmarks() {
   echo "check_informer_bookmarks(): no informer waiting for its bookmark"
 }
 
+# usage: wait_pool_settled <namespace> <statefulset> <tenant>
+# No restart in progress. RollingUpdate: kubectl rollout status. OnDelete
+# (the Operator restarts the pods, fork note 25; rollout status refuses that
+# strategy): every replica updated and Ready, and the tenant's
+# status.restart, when there is one, Done.
+function wait_pool_settled() {
+  local strategy phase
+  strategy=$(kubectl -n "$1" get sts "$2" -o jsonpath='{.spec.updateStrategy.type}')
+  if [ "$strategy" != "OnDelete" ]; then
+    try kubectl -n "$1" rollout status "sts/$2"
+    return
+  fi
+  for _ in $(seq 1 150); do
+    if kubectl -n "$1" get sts "$2" -o json | jq -e '.status.observedGeneration == .metadata.generation and
+        (.status.updatedReplicas // 0) == .spec.replicas and (.status.readyReplicas // 0) == .spec.replicas' >/dev/null; then
+      phase=$(kubectl -n "$1" get tenants.minio.min.io "$3" -o jsonpath='{.status.restart.phase}')
+      if [ -z "$phase" ] || [ "$phase" = "Done" ]; then
+        echo "StatefulSet $2: every replica updated and Ready; restart: ${phase:-none}"
+        return
+      fi
+    fi
+    sleep 2
+  done
+  kubectl -n "$1" get sts "$2" -o jsonpath='{.status}{"\n"}'
+  kubectl -n "$1" get tenants.minio.min.io "$3" -o jsonpath='{.status.restart}{"\n"}'
+  die "StatefulSet $2 did not settle"
+}
+
 function check_tenant_status() {
   # Check MinIO is accessible
   # $1 namespace
@@ -819,10 +847,10 @@ function check_tenant_status() {
 
   if [ $# -ge 4 ]; then
     # make sure no rollout is happening
-    try kubectl -n $1 rollout status sts/myminio-pool-0
+    wait_pool_settled "$1" myminio-pool-0 myminio
   else
     # make sure no rollout is happening
-    try kubectl -n $1 rollout status sts/$2-pool-0
+    wait_pool_settled "$1" "$2-pool-0" "$2"
   fi
 
   echo "Tenant is created successfully, proceeding to validate 'mc admin info minio/'"

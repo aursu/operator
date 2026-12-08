@@ -21,6 +21,7 @@ import (
 
 	miniov2 "github.com/minio/operator/pkg/apis/minio.min.io/v2"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 )
 
 // Blocker names a precondition that holds back a voluntary restart. The
@@ -51,6 +52,10 @@ type Preconditions struct {
 	KES *appsv1.StatefulSet
 	// Pools are the tenant's pool StatefulSets as they are live.
 	Pools []*appsv1.StatefulSet
+	// Desired are the pod templates the change writes, by StatefulSet name.
+	// The check runs before they are written, and a probe the change adds
+	// blocks as much as one the pool already has.
+	Desired map[string]*corev1.PodTemplateSpec
 }
 
 // Check returns the preconditions that hold back a voluntary restart, with
@@ -70,7 +75,10 @@ func (p Preconditions) Check() map[Blocker]string {
 	}
 	if p.Class >= ClassServersImage {
 		for _, pool := range p.Pools {
-			if pool.Spec.PodManagementPolicy == appsv1.OrderedReadyPodManagement && minioHasReadinessGate(pool) {
+			if pool.Spec.PodManagementPolicy != appsv1.OrderedReadyPodManagement {
+				continue
+			}
+			if minioHasReadinessGate(&pool.Spec.Template) || minioHasReadinessGate(p.Desired[pool.Name]) {
 				blockers[BlockerOrderedReadyWithProbe] = fmt.Sprintf("StatefulSet %s is OrderedReady and the MinIO container has a readiness or startup probe", pool.Name)
 				break
 			}
@@ -80,18 +88,23 @@ func (p Preconditions) Check() map[Blocker]string {
 }
 
 // StatefulSetSettled reports whether the StatefulSet controller has seen the
-// StatefulSet's latest spec and every replica is updated and Ready.
+// StatefulSet's latest spec and every replica is updated and Ready. A
+// StatefulSet scaled to zero serves nothing and is not settled.
 func StatefulSetSettled(ss *appsv1.StatefulSet) bool {
 	replicas := int32(1)
 	if ss.Spec.Replicas != nil {
 		replicas = *ss.Spec.Replicas
 	}
-	return ss.Status.ObservedGeneration == ss.Generation &&
+	return replicas > 0 &&
+		ss.Status.ObservedGeneration == ss.Generation &&
 		ss.Status.UpdatedReplicas == replicas &&
 		ss.Status.ReadyReplicas == replicas
 }
 
-func minioHasReadinessGate(ss *appsv1.StatefulSet) bool {
-	c := container(ss.Spec.Template.Spec.Containers, miniov2.MinIOServerName)
+func minioHasReadinessGate(template *corev1.PodTemplateSpec) bool {
+	if template == nil {
+		return false
+	}
+	c := container(template.Spec.Containers, miniov2.MinIOServerName)
 	return c != nil && (c.ReadinessProbe != nil || c.StartupProbe != nil)
 }
