@@ -591,6 +591,31 @@ type TenantStatus struct {
 	//
 	// Progress of an Operator-driven restart of the tenant's pods
 	Restart *RestartStatus `json:"restart,omitempty"`
+	// *Optional* +
+	//
+	// The configuration the Operator rendered for the servers, and a newer one that waits for confirmation
+	Configuration *ConfigurationStatus `json:"configuration,omitempty"`
+}
+
+// ConfigurationStatus is the configuration (config.env) the Operator renders
+// for the tenant's servers (fork note 26)
+type ConfigurationStatus struct {
+	// *Optional* +
+	//
+	// Hash of the configuration in the pod templates
+	Applied string `json:"applied,omitempty"`
+	// *Optional* +
+	//
+	// Hash of the configuration the tenant's Secrets now give, when it differs from applied; set the Tenant annotation v1.min.io/apply-configuration to it to apply it
+	Pending string `json:"pending,omitempty"`
+	// *Optional* +
+	//
+	// When the Operator first saw the pending configuration
+	PendingSince *metav1.Time `json:"pendingSince,omitempty"`
+	// *Optional* +
+	//
+	// Why the Secrets give no configuration, or why none could be rendered: names and checks, never values
+	Message string `json:"message,omitempty"`
 }
 
 // RestartPhase is where an Operator-driven restart stands

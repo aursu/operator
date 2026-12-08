@@ -79,6 +79,10 @@ type TenantStatusApplyConfiguration struct {
 	//
 	// Progress of an Operator-driven restart of the tenant's pods
 	Restart *RestartStatusApplyConfiguration `json:"restart,omitempty"`
+	// *Optional* +
+	//
+	// The configuration the Operator rendered for the servers, and a newer one that waits for confirmation
+	Configuration *ConfigurationStatusApplyConfiguration `json:"configuration,omitempty"`
 }
 
 // TenantStatusApplyConfiguration constructs a declarative configuration of the TenantStatus type for use with
@@ -225,5 +229,13 @@ func (b *TenantStatusApplyConfiguration) WithProvisionedBuckets(value bool) *Ten
 // If called multiple times, the Restart field is set to the value of the last call.
 func (b *TenantStatusApplyConfiguration) WithRestart(value *RestartStatusApplyConfiguration) *TenantStatusApplyConfiguration {
 	b.Restart = value
+	return b
+}
+
+// WithConfiguration sets the Configuration field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Configuration field is set to the value of the last call.
+func (b *TenantStatusApplyConfiguration) WithConfiguration(value *ConfigurationStatusApplyConfiguration) *TenantStatusApplyConfiguration {
+	b.Configuration = value
 	return b
 }

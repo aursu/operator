@@ -42,7 +42,8 @@ type RestartStatusApplyConfiguration struct {
 	Phase *miniominiov2.RestartPhase `json:"phase,omitempty"`
 	// *Optional* +
 	//
-	// Pods that run the target
+	// Pods that run the target. Written also when zero, so that a restart
+	// that has not replaced a pod yet reads 0 of podsTotal.
 	PodsUpdated *int32 `json:"podsUpdated,omitempty"`
 	// *Optional* +
 	//

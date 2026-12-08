@@ -1,0 +1,279 @@
+// This file is part of MinIO Operator
+// Copyright (c) 2026 MinIO, Inc.
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU Affero General Public License for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+package configuration
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	miniov2 "github.com/minio/operator/pkg/apis/minio.min.io/v2"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+)
+
+// The keys of a rendered configuration Secret.
+const (
+	// RenderedConfigKey holds the config.env the servers read.
+	RenderedConfigKey = "config.env"
+	// RenderedSourcesKey holds the Sources it was rendered from, as JSON.
+	RenderedSourcesKey = "sources.json"
+)
+
+// Sources are the values the Operator reads from the tenant's Secrets to
+// render config.env (fork note 26). A rendered configuration keeps the
+// Sources it was made from, so that a later render can hold them while a
+// change of a Secret waits for confirmation.
+type Sources struct {
+	// Configuration is the name of the configuration Secret, "" for none.
+	Configuration string `json:"configuration,omitempty"`
+	// ConfigEnv is the config.env key of that Secret.
+	ConfigEnv string `json:"configEnv,omitempty"`
+	// Values are the Secret keys that spec.env refers to through valueFrom,
+	// by "<secret>/<key>": the value, or nil when the Secret or the key does
+	// not exist. Only the keys referred to are kept, not whole Secrets.
+	Values map[string]*string `json:"values,omitempty"`
+}
+
+// sourceKey names a Secret key in Sources.Values. Neither a Secret name nor
+// a key can contain a slash.
+func sourceKey(secret, key string) string {
+	return secret + "/" + key
+}
+
+// CollectSources reads the tenant's configuration Secret and the Secret keys
+// its env refers to. A referenced Secret or key that does not exist is
+// recorded as absent: whether that is an error is the render's decision
+// (an optional reference is left out). A configuration Secret that does not
+// exist, or any failure to read a Secret other than its absence, is an
+// error.
+func CollectSources(tenant *miniov2.Tenant, getSecret SecretGetter) (Sources, error) {
+	sources := Sources{}
+	if tenant.HasConfigurationSecret() {
+		name := tenant.Spec.Configuration.Name
+		secret, err := getSecret(name)
+		if err != nil {
+			return Sources{}, fmt.Errorf("configuration secret %q: %w", name, err)
+		}
+		sources.Configuration = name
+		sources.ConfigEnv = string(secret.Data["config.env"])
+	}
+	secrets := map[string]*corev1.Secret{}
+	for _, e := range tenant.GetEnvVars() {
+		if e.ValueFrom == nil || e.ValueFrom.SecretKeyRef == nil {
+			continue
+		}
+		ref := e.ValueFrom.SecretKeyRef
+		if sources.Values == nil {
+			sources.Values = map[string]*string{}
+		}
+		secret, seen := secrets[ref.Name]
+		if !seen {
+			var err error
+			secret, err = getSecret(ref.Name)
+			if err != nil && !apierrors.IsNotFound(err) {
+				return Sources{}, fmt.Errorf("secret %q: %w", ref.Name, err)
+			}
+			secrets[ref.Name] = secret
+		}
+		var value *string
+		if secret != nil {
+			if raw, ok := secret.Data[ref.Key]; ok {
+				v := string(raw)
+				value = &v
+			}
+		}
+		sources.Values[sourceKey(ref.Name, ref.Key)] = value
+	}
+	return sources, nil
+}
+
+// Hold returns the sources to render the current configuration from while a
+// change of a Secret is not confirmed: what applied already used is held,
+// what it did not use comes from fresh. A new reference in the Tenant, or
+// another configuration Secret, is a change of the Tenant and is not held.
+func Hold(applied *Sources, fresh Sources) Sources {
+	held := Sources{Configuration: fresh.Configuration, ConfigEnv: fresh.ConfigEnv}
+	if applied != nil && applied.Configuration == fresh.Configuration {
+		held.ConfigEnv = applied.ConfigEnv
+	}
+	if fresh.Values != nil {
+		held.Values = make(map[string]*string, len(fresh.Values))
+	}
+	for key, value := range fresh.Values {
+		if applied != nil {
+			if old, ok := applied.Values[key]; ok {
+				value = old
+			}
+		}
+		held.Values[key] = value
+	}
+	return held
+}
+
+// getter serves the Secrets of the sources to ResolveEnvVars: a Secret with
+// the keys that exist, NotFound for one with none.
+func (s Sources) getter() SecretGetter {
+	return func(name string) (*corev1.Secret, error) {
+		data := map[string][]byte{}
+		prefix := name + "/"
+		for key, value := range s.Values {
+			if value != nil && strings.HasPrefix(key, prefix) {
+				data[strings.TrimPrefix(key, prefix)] = []byte(*value)
+			}
+		}
+		if len(data) == 0 {
+			return nil, apierrors.NewNotFound(schema.GroupResource{Resource: "secrets"}, name)
+		}
+		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name}, Data: data}, nil
+	}
+}
+
+// Rendered is a server's config.env and its hash.
+type Rendered struct {
+	ConfigEnv string
+	// Hash names the rendered configuration: the Secret
+	// <tenant>-config-<hash> and the confirmation annotation.
+	Hash string
+}
+
+// ErrNoRootCredentials is returned for a configuration without the root
+// user or the root password: MinIO would not start with it.
+var ErrNoRootCredentials = errors.New("the configuration has no root user or no root password")
+
+// Render returns the config.env of the tenant's servers from the tenant and
+// the sources, as the init container wrote it before (GetFullTenantConfig).
+func Render(tenant *miniov2.Tenant, sources Sources) (Rendered, error) {
+	var configSecret *corev1.Secret
+	if sources.Configuration != "" {
+		configSecret = &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: sources.Configuration},
+			Data:       map[string][]byte{"config.env": []byte(sources.ConfigEnv)},
+		}
+	}
+	content, rootUser, rootPassword, err := GetFullTenantConfig(tenant, configSecret, sources.getter())
+	if err != nil {
+		return Rendered{}, err
+	}
+	if !rootUser || !rootPassword {
+		return Rendered{}, ErrNoRootCredentials
+	}
+	sum := sha256.Sum256([]byte(content))
+	return Rendered{ConfigEnv: content, Hash: hex.EncodeToString(sum[:])[:16]}, nil
+}
+
+// Decision is the configuration to put in the pod templates, and whether a
+// newer one waits for confirmation.
+type Decision struct {
+	// Rendered goes into the pod templates.
+	Rendered Rendered
+	// Sources are what Rendered was rendered from, kept with it.
+	Sources Sources
+	// Pending is the hash of the configuration the Secrets now give, when
+	// it differs from Rendered and is not confirmed.
+	Pending string
+	// PendingError says why the Secrets now give no configuration at all.
+	// Rendered stays the held one.
+	PendingError error
+}
+
+// Decide chooses the configuration of the tenant's servers (fork note 26).
+// applied is the Sources of the configuration in the pod templates, nil
+// when there is none yet; fresh is what the Secrets hold now; confirmed is
+// the hash in the Tenant's ApplyConfigurationAnnotation.
+//
+// A change of the Tenant applies at once. A change of a Secret applies
+// only when confirmed carries the hash of the configuration it gives; until
+// then the values applied already used are held. A confirmation of any
+// other hash applies nothing. An error means that not even the held
+// configuration renders: nothing may be written.
+func Decide(tenant *miniov2.Tenant, applied *Sources, fresh Sources, confirmed string) (Decision, error) {
+	candidate, candidateErr := Render(tenant, fresh)
+	if applied == nil {
+		if candidateErr != nil {
+			return Decision{}, candidateErr
+		}
+		return Decision{Rendered: candidate, Sources: fresh}, nil
+	}
+	if candidateErr == nil && confirmed != "" && confirmed == candidate.Hash {
+		return Decision{Rendered: candidate, Sources: fresh}, nil
+	}
+	held := Hold(applied, fresh)
+	current, err := Render(tenant, held)
+	if err != nil {
+		return Decision{}, err
+	}
+	if candidateErr != nil {
+		return Decision{Rendered: current, Sources: held, PendingError: candidateErr}, nil
+	}
+	if candidate.Hash == current.Hash {
+		return Decision{Rendered: candidate, Sources: fresh}, nil
+	}
+	return Decision{Rendered: current, Sources: held, Pending: candidate.Hash}, nil
+}
+
+// RenderedSecretName is the name of the Secret that carries a rendered
+// configuration of the tenant.
+func RenderedSecretName(tenant *miniov2.Tenant, hash string) string {
+	return fmt.Sprintf("%s-config-%s", tenant.Name, hash)
+}
+
+// RenderedSecret returns the immutable Secret that carries the decision's
+// configuration and its sources, owned by the tenant.
+func RenderedSecret(tenant *miniov2.Tenant, decision Decision) (*corev1.Secret, error) {
+	sources, err := json.Marshal(decision.Sources)
+	if err != nil {
+		return nil, err
+	}
+	immutable := true
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      RenderedSecretName(tenant, decision.Rendered.Hash),
+			Namespace: tenant.Namespace,
+			Labels: map[string]string{
+				miniov2.TenantLabel:                tenant.Name,
+				miniov2.RenderedConfigurationLabel: decision.Rendered.Hash,
+			},
+			OwnerReferences: tenant.OwnerRef(),
+		},
+		Immutable: &immutable,
+		Type:      corev1.SecretTypeOpaque,
+		Data: map[string][]byte{
+			RenderedConfigKey:  []byte(decision.Rendered.ConfigEnv),
+			RenderedSourcesKey: sources,
+		},
+	}, nil
+}
+
+// SourcesFromSecret returns the sources a rendered configuration Secret was
+// made from.
+func SourcesFromSecret(secret *corev1.Secret) (*Sources, error) {
+	raw, ok := secret.Data[RenderedSourcesKey]
+	if !ok {
+		return nil, fmt.Errorf("secret %s/%s has no %s", secret.Namespace, secret.Name, RenderedSourcesKey)
+	}
+	sources := &Sources{}
+	if err := json.Unmarshal(raw, sources); err != nil {
+		return nil, fmt.Errorf("secret %s/%s %s: %w", secret.Namespace, secret.Name, RenderedSourcesKey, err)
+	}
+	return sources, nil
+}
