@@ -627,8 +627,10 @@ type RestartStatus struct {
 	Phase RestartPhase `json:"phase,omitempty"`
 	// *Optional* +
 	//
-	// Pods that run the target
-	PodsUpdated int32 `json:"podsUpdated,omitempty"`
+	// Pods that run the target. Written also when zero, so that a restart
+	// that has not replaced a pod yet reads 0 of podsTotal.
+	// +optional
+	PodsUpdated int32 `json:"podsUpdated"`
 	// *Optional* +
 	//
 	// Pods of the tenant
