@@ -108,6 +108,8 @@ var waitingReasons = map[string]bool{
 	"InvalidImageName":           true,
 	"CreateContainerConfigError": true,
 	"CreateContainerError":       true,
+	"RunContainerError":          true,
+	"ErrImageNeverPull":          true,
 }
 
 // Unstartable reports whether a pod cannot start on its current revision,
@@ -115,6 +117,9 @@ var waitingReasons = map[string]bool{
 // healthy, so that a fixed spec can repair a broken one:
 //   - a container or init container waits for a reason in waitingReasons;
 //   - the pod has been Pending longer than limits.Pending;
+//   - the pod runs (another container started), but the MinIO container has
+//     never started, for longer than limits.NotReady since the pod was
+//     created;
 //   - the MinIO container runs, but the pod has not been Ready since that
 //     run started, for longer than limits.NotReady.
 //
@@ -137,6 +142,12 @@ func Unstartable(pod *corev1.Pod, limits Limits, now time.Time) (bool, string) {
 			return true, fmt.Sprintf("Pending for more than %s", limits.Pending)
 		}
 	case corev1.PodRunning:
+		if minioNeverStarted(pod) {
+			if now.Sub(pod.CreationTimestamp.Time) > limits.NotReady {
+				return true, fmt.Sprintf("container %s not started for more than %s", miniov2.MinIOServerName, limits.NotReady)
+			}
+			return false, ""
+		}
 		started := minioStartedAt(pod)
 		if started.IsZero() || now.Sub(started) <= limits.NotReady {
 			return false, ""
@@ -152,6 +163,19 @@ func Unstartable(pod *corev1.Pod, limits Limits, now time.Time) (bool, string) {
 		}
 	}
 	return false, ""
+}
+
+// minioNeverStarted reports whether the MinIO container of the pod has not
+// run once: no run now, none ended, no restart. A container that crashes
+// and restarts is not here; its back-off is in waitingReasons.
+func minioNeverStarted(pod *corev1.Pod) bool {
+	for _, status := range pod.Status.ContainerStatuses {
+		if status.Name == miniov2.MinIOServerName {
+			return status.State.Running == nil && status.State.Terminated == nil &&
+				status.LastTerminationState.Terminated == nil && status.RestartCount == 0
+		}
+	}
+	return true
 }
 
 func minioStartedAt(pod *corev1.Pod) time.Time {
