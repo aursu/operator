@@ -154,3 +154,60 @@ func TestNewPoolUpdateStrategy(t *testing.T) {
 		})
 	}
 }
+
+// The configuration volume carries only config.env of the rendered Secret,
+// with or without a configuration Secret of the tenant; the init container
+// reads it, the sidecar no longer does (fork note 27).
+func TestNewPoolRenderedConfiguration(t *testing.T) {
+	t.Setenv(SidecarImageEnv, "example.com/operator-sidecar:test")
+	for _, configured := range []bool{true, false} {
+		pool := miniov2.Pool{Name: "pool-0", Servers: 4, VolumesPerServer: 2}
+		tenant := &miniov2.Tenant{
+			ObjectMeta: metav1.ObjectMeta{Name: "t1", Namespace: "ns"},
+			Spec:       miniov2.TenantSpec{Image: "minio:v1", Pools: []miniov2.Pool{pool}},
+		}
+		if configured {
+			tenant.Spec.Configuration = &corev1.LocalObjectReference{Name: "t1-env-configuration"}
+		}
+		ss := NewPool(&NewPoolArgs{Tenant: tenant, Pool: &pool, PoolStatus: &miniov2.PoolStatus{}, ServiceName: "t1-hl", ConfigurationSecret: "t1-config-0123456789abcdef"})
+		spec := ss.Spec.Template.Spec
+
+		var sources []corev1.VolumeProjection
+		for _, v := range spec.Volumes {
+			if v.Name == "configuration" && v.Projected != nil {
+				sources = v.Projected.Sources
+			}
+		}
+		if len(sources) != 1 || sources[0].Secret == nil || sources[0].Secret.Name != "t1-config-0123456789abcdef" ||
+			len(sources[0].Secret.Items) != 1 || sources[0].Secret.Items[0].Key != "config.env" {
+			t.Errorf("configured=%v: configuration volume %+v, want config.env of t1-config-0123456789abcdef", configured, sources)
+		}
+
+		mounts := func(c corev1.Container) bool {
+			for _, m := range c.VolumeMounts {
+				if m.Name == "configuration" {
+					return true
+				}
+			}
+			return false
+		}
+		for _, c := range spec.InitContainers {
+			if c.Name == "validate-arguments" && !mounts(c) {
+				t.Errorf("configured=%v: the init container does not mount the configuration", configured)
+			}
+		}
+		for _, c := range spec.Containers {
+			if c.Name != "sidecar" {
+				continue
+			}
+			if mounts(c) {
+				t.Errorf("configured=%v: the sidecar mounts the configuration", configured)
+			}
+			for _, arg := range c.Args {
+				if arg == "--config-name" {
+					t.Errorf("configured=%v: sidecar args %v", configured, c.Args)
+				}
+			}
+		}
+	}
+}

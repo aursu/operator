@@ -43,9 +43,12 @@ import (
 	clientset "github.com/minio/operator/pkg/client/clientset/versioned"
 	informers "github.com/minio/operator/pkg/client/informers/externalversions"
 	promclientset "github.com/prometheus-operator/prometheus-operator/pkg/client/versioned"
+	corev1 "k8s.io/api/core/v1"
 	kubeinformers "k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/metadata"
+	"k8s.io/client-go/metadata/metadatainformer"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -165,6 +168,16 @@ func StartOperator(kubeconfig string) {
 		podName = "operator-pod"
 	}
 
+	// Metadata only: the Operator learns that a tenant's Secret changed, not
+	// what it holds; it reads the Secrets it renders from when it syncs the
+	// tenant (fork note 27).
+	metadataClient, err := metadata.NewForConfig(cfg)
+	if err != nil {
+		klog.Fatalf("Error building metadata client: %s", err.Error())
+	}
+	metadataInformerFactory := metadatainformer.NewSharedInformerFactory(metadataClient, time.Hour*1)
+	tenantSecretInformer := metadataInformerFactory.ForResource(corev1.SchemeGroupVersion.WithResource("secrets")).Informer()
+
 	mainController := NewController(
 		podName,
 		namespaces,
@@ -178,11 +191,13 @@ func StartOperator(kubeconfig string) {
 		minioInformerFactory.Minio().V2().Tenants(),
 		minioInformerFactory.Sts().V1beta1().PolicyBindings(),
 		kubeInformerFactoryInOperatorNamespace,
+		tenantSecretInformer,
 	)
 
 	go kubeInformerFactory.Start(ctx.Done())
 	go minioInformerFactory.Start(ctx.Done())
 	go kubeInformerFactoryInOperatorNamespace.Start(ctx.Done())
+	go metadataInformerFactory.Start(ctx.Done())
 
 	if err = mainController.Start(ctx, cancel, 2); err != nil {
 		klog.Fatalf("Error running mainController: %s", err.Error())

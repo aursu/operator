@@ -92,7 +92,8 @@ var CfgVolumeMount = corev1.VolumeMount{
 	MountPath: miniov2.CfgPath,
 }
 
-// TmpCfgVolumeMount is the temporary location
+// TmpCfgVolumeMount is where the init container finds the rendered
+// configuration (the volume "configuration", fork note 27)
 var TmpCfgVolumeMount = corev1.VolumeMount{
 	Name:      "configuration",
 	MountPath: miniov2.TmpPath + "/minio-config",
@@ -298,13 +299,18 @@ const CfgVol = "cfg-vol"
 
 // NewPoolArgs arguments used to create a new pool
 type NewPoolArgs struct {
-	Tenant          *miniov2.Tenant
-	SkipEnvVars     map[string][]byte
-	Pool            *miniov2.Pool
-	PoolStatus      *miniov2.PoolStatus
-	ServiceName     string
-	HostsTemplate   string
-	OperatorVersion string
+	Tenant *miniov2.Tenant
+	// SkipEnvVars is the configuration Secret's config.env, parsed: what it
+	// sets is left out of the MinIO container's env.
+	SkipEnvVars map[string][]byte
+	// ConfigurationSecret is the Secret with the configuration the Operator
+	// rendered for the servers (fork note 27).
+	ConfigurationSecret string
+	Pool                *miniov2.Pool
+	PoolStatus          *miniov2.PoolStatus
+	ServiceName         string
+	HostsTemplate       string
+	OperatorVersion     string
 }
 
 // NewPool creates a new StatefulSet for the given Cluster.
@@ -576,24 +582,25 @@ func NewPool(args *NewPoolArgs) *appsv1.StatefulSet {
 		})
 	}
 
-	if t.HasConfigurationSecret() {
-		podVolumes = append(podVolumes, corev1.Volume{
-			Name: "configuration",
-			VolumeSource: corev1.VolumeSource{
-				Projected: &corev1.ProjectedVolumeSource{
-					Sources: []corev1.VolumeProjection{
-						{
-							Secret: &corev1.SecretProjection{
-								LocalObjectReference: corev1.LocalObjectReference{
-									Name: t.Spec.Configuration.Name,
-								},
+	// The configuration the Operator rendered: only config.env, not the
+	// sources it was rendered from (fork note 27).
+	podVolumes = append(podVolumes, corev1.Volume{
+		Name: "configuration",
+		VolumeSource: corev1.VolumeSource{
+			Projected: &corev1.ProjectedVolumeSource{
+				Sources: []corev1.VolumeProjection{
+					{
+						Secret: &corev1.SecretProjection{
+							LocalObjectReference: corev1.LocalObjectReference{
+								Name: args.ConfigurationSecret,
 							},
+							Items: []corev1.KeyToPath{{Key: "config.env", Path: "config.env"}},
 						},
 					},
 				},
 			},
-		})
-	}
+		},
+	})
 
 	ssMeta := metav1.ObjectMeta{
 		Namespace: t.Namespace,
@@ -727,15 +734,13 @@ func getInitContainer(t *miniov2.Tenant, pool *miniov2.Pool) corev1.Container {
 		},
 		VolumeMounts: []corev1.VolumeMount{
 			CfgVolumeMount,
+			TmpCfgVolumeMount,
 		},
 		SecurityContext: poolContainerSecurityContext(pool),
 	}
 	// That's ok to use the sidecar's resource
 	if t.Spec.SideCars != nil && t.Spec.SideCars.Resources != nil {
 		initContainer.Resources = *t.Spec.SideCars.Resources
-	}
-	if t.HasConfigurationSecret() {
-		initContainer.VolumeMounts = append(initContainer.VolumeMounts, TmpCfgVolumeMount)
 	}
 	return initContainer
 }
@@ -771,8 +776,6 @@ func getSideCarContainer(t *miniov2.Tenant, pool *miniov2.Pool) corev1.Container
 			"sidecar",
 			"--tenant",
 			t.Name,
-			"--config-name",
-			t.Spec.Configuration.Name,
 		},
 		Env: []corev1.EnvVar{
 			{
@@ -788,9 +791,6 @@ func getSideCarContainer(t *miniov2.Tenant, pool *miniov2.Pool) corev1.Container
 	}
 	if t.Spec.SideCars != nil && t.Spec.SideCars.Resources != nil {
 		sidecarContainer.Resources = *t.Spec.SideCars.Resources
-	}
-	if t.HasConfigurationSecret() {
-		sidecarContainer.VolumeMounts = append(sidecarContainer.VolumeMounts, TmpCfgVolumeMount)
 	}
 	return sidecarContainer
 }

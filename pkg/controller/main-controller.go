@@ -73,6 +73,7 @@ import (
 	minioscheme "github.com/minio/operator/pkg/client/clientset/versioned/scheme"
 	informers "github.com/minio/operator/pkg/client/informers/externalversions/minio.min.io/v2"
 	stsInformers "github.com/minio/operator/pkg/client/informers/externalversions/sts.min.io/v1beta1"
+	listers "github.com/minio/operator/pkg/client/listers/minio.min.io/v2"
 	"github.com/minio/operator/pkg/resources/statefulsets"
 	"github.com/minio/operator/pkg/restarts"
 )
@@ -153,6 +154,8 @@ type Controller struct {
 	// deploymentListerSynced returns true if the Deployment shared informer
 	// has synced at least once.
 	deploymentListerSynced cache.InformerSynced
+	// tenantLister lists the Tenants from the shared informer's store
+	tenantLister listers.TenantLister
 	// tenantsSynced returns true if the StatefulSet shared informer
 	// has synced at least once.
 	tenantsSynced cache.InformerSynced
@@ -236,6 +239,7 @@ func NewController(
 	tenantInformer informers.TenantInformer,
 	policyBindingInformer stsInformers.PolicyBindingInformer,
 	kubeInformerFactoryInOperatorNamespace kubeinformers.SharedInformerFactory,
+	tenantSecretInformer cache.SharedIndexInformer,
 ) *Controller {
 	statefulSetInformer := kubeInformerFactory.Apps().V1().StatefulSets()
 	deploymentInformer := kubeInformerFactory.Apps().V1().Deployments()
@@ -285,6 +289,7 @@ func NewController(
 		hostsTemplate:             hostsTemplate,
 		operatorVersion:           operatorVersion,
 		policyBindingListerSynced: policyBindingInformer.Informer().HasSynced,
+		tenantLister:              tenantInformer.Lister(),
 	}
 
 	// Initialize operator HTTP upgrade server handlers
@@ -380,6 +385,9 @@ func NewController(
 			controller.handleSecret(newObj, oldObj)
 		},
 	})
+
+	// A change of a Secret a tenant renders its configuration from (fork note 27)
+	tenantSecretInformer.AddEventHandler(controller.tenantSecretHandlers())
 
 	return controller
 }
@@ -811,12 +819,6 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 		}
 		return WrapResult(Result{}, err)
 	}
-	// get existing configuration from config.env
-	skipEnvVars, err := c.getTenantConfiguration(ctx, tenant)
-	if err != nil {
-		return WrapResult(Result{}, err)
-	}
-
 	// Check if we are decommissioning a pool before we ensure defaults, as that would populate a defaulted pool name
 	tenant, err = c.checkForPoolDecommission(ctx, key, tenant, tenantConfiguration)
 	if err != nil {
@@ -834,6 +836,17 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 		}
 		// return nil so we don't re-queue this work item
 		return WrapResult(Result{}, nil)
+	}
+
+	// The configuration of the servers: rendered into a Secret of its own, a
+	// change of the tenant's Secrets only when confirmed (fork note 27)
+	tenantConfig, err := c.syncConfiguration(ctx, tenant)
+	if errors.Is(err, errConfigurationNotRendered) {
+		// a change of the Tenant or of its Secrets syncs it again
+		return WrapResult(Result{}, nil)
+	}
+	if err != nil {
+		return WrapResult(Result{}, err)
 	}
 
 	// AutoCertEnabled verification is used to manage the tenant migration between v1 and v2
@@ -1019,13 +1032,14 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 				return WrapResult(Result{}, err)
 			}
 			ss = statefulsets.NewPool(&statefulsets.NewPoolArgs{
-				Tenant:          tenant,
-				SkipEnvVars:     skipEnvVars,
-				Pool:            &pool,
-				PoolStatus:      poolStatusOf(tenant, ssName),
-				ServiceName:     tenant.MinIOHLServiceName(),
-				HostsTemplate:   c.hostsTemplate,
-				OperatorVersion: c.operatorVersion,
+				Tenant:              tenant,
+				SkipEnvVars:         tenantConfig.seeded,
+				ConfigurationSecret: tenantConfig.secret,
+				Pool:                &pool,
+				PoolStatus:          poolStatusOf(tenant, ssName),
+				ServiceName:         tenant.MinIOHLServiceName(),
+				HostsTemplate:       c.hostsTemplate,
+				OperatorVersion:     c.operatorVersion,
 			})
 			ss, err = c.kubeClientSet.AppsV1().StatefulSets(tenant.Namespace).Create(ctx, ss, cOpts)
 			if err != nil {
@@ -1242,13 +1256,14 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 			// Now proceed to make the yaml changes for the tenant statefulset.
 			ssName := tenant.PoolStatefulsetName(&pool)
 			ss := statefulsets.NewPool(&statefulsets.NewPoolArgs{
-				Tenant:          tenant,
-				SkipEnvVars:     skipEnvVars,
-				Pool:            &pool,
-				PoolStatus:      poolStatusOf(tenant, ssName),
-				ServiceName:     tenant.MinIOHLServiceName(),
-				HostsTemplate:   c.hostsTemplate,
-				OperatorVersion: c.operatorVersion,
+				Tenant:              tenant,
+				SkipEnvVars:         tenantConfig.seeded,
+				ConfigurationSecret: tenantConfig.secret,
+				Pool:                &pool,
+				PoolStatus:          poolStatusOf(tenant, ssName),
+				ServiceName:         tenant.MinIOHLServiceName(),
+				HostsTemplate:       c.hostsTemplate,
+				OperatorVersion:     c.operatorVersion,
 			})
 			// podManagementPolicy cannot change in place: keep the live one, a new
 			// policy is applied by re-creating the StatefulSet (fork note 20). Never
@@ -1312,13 +1327,14 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 		}
 		// generated the expected StatefulSet based on the new tenant configuration
 		expectedStatefulSet := statefulsets.NewPool(&statefulsets.NewPoolArgs{
-			Tenant:          tenant,
-			SkipEnvVars:     skipEnvVars,
-			Pool:            &pool,
-			PoolStatus:      poolStatusOf(tenant, ssName),
-			ServiceName:     tenant.MinIOHLServiceName(),
-			HostsTemplate:   c.hostsTemplate,
-			OperatorVersion: c.operatorVersion,
+			Tenant:              tenant,
+			SkipEnvVars:         tenantConfig.seeded,
+			ConfigurationSecret: tenantConfig.secret,
+			Pool:                &pool,
+			PoolStatus:          poolStatusOf(tenant, ssName),
+			ServiceName:         tenant.MinIOHLServiceName(),
+			HostsTemplate:       c.hostsTemplate,
+			OperatorVersion:     c.operatorVersion,
 		})
 		// the generation before the update below: unchanged after it means the spec was
 		// already as the Tenant wants it (fork note 20)
@@ -1413,6 +1429,11 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 		if requeue > 0 {
 			return WrapResult(Result{RequeueAfter: requeue}, nil)
 		}
+	}
+
+	// Configuration Secrets no pod and no revision uses any more (fork note 27)
+	if err := c.gcRenderedConfigurations(ctx, tenant, tenantConfig.secret); err != nil {
+		klog.Warningf("%s: configuration Secrets not collected: %v", key, err)
 	}
 
 	// Handle PVC expansion

@@ -19,10 +19,15 @@ package controller
 import (
 	"context"
 	"errors"
+	"strings"
 
+	corev1 "k8s.io/api/core/v1"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/cache"
 
 	miniov2 "github.com/minio/operator/pkg/apis/minio.min.io/v2"
+	"github.com/minio/operator/pkg/configuration"
 )
 
 // ErrEmptyRootCredentials is the error returned when we detect missing root credentials
@@ -45,8 +50,103 @@ func (c *Controller) getTenantConfiguration(ctx context.Context, tenant *miniov2
 	return tenantConfiguration, nil
 }
 
-// getTenantCredentials returns a combination of env and Configuration tenant credentials
+// getTenantCredentials returns the configuration with the root credentials
+// of the tenant's running servers (fork note 27): the rendered configuration
+// most of the tenant's pods run, else the one in the pod templates. A
+// rotation the servers have not loaded yet does not lock the Operator out.
+// Pods from an Operator that did not render the configuration, or no
+// rendered configuration at all, fall back to the tenant's Secrets.
 func (c *Controller) getTenantCredentials(ctx context.Context, tenant *miniov2.Tenant) (map[string][]byte, error) {
+	names := []string{c.runningConfiguration(tenant)}
+	if status := tenant.Status.Configuration; status != nil && status.Applied != "" {
+		names = append(names, configuration.RenderedSecretName(tenant, status.Applied))
+	}
+	for _, name := range names {
+		if name == "" {
+			continue
+		}
+		secret, err := c.kubeClientSet.CoreV1().Secrets(tenant.Namespace).Get(ctx, name, metav1.GetOptions{})
+		if k8serrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if _, ok := secret.Labels[miniov2.RenderedConfigurationLabel]; !ok {
+			continue
+		}
+		return credentialsOf(miniov2.ParseRawConfiguration(secret.Data[configuration.RenderedConfigKey]))
+	}
+	return c.sourceCredentials(ctx, tenant)
+}
+
+// runningConfiguration returns the rendered configuration Secret most of
+// the tenant's pods run, the applied one on a tie, "" when no pod runs one.
+func (c *Controller) runningConfiguration(tenant *miniov2.Tenant) string {
+	pods, err := c.tenantPods(tenant)
+	if err != nil {
+		return ""
+	}
+	applied := ""
+	if status := tenant.Status.Configuration; status != nil && status.Applied != "" {
+		applied = configuration.RenderedSecretName(tenant, status.Applied)
+	}
+	prefix := configuration.RenderedSecretName(tenant, "")
+	counts := map[string]int{}
+	for _, pod := range pods {
+		if pod.DeletionTimestamp != nil {
+			continue
+		}
+		if name := configurationSecretOf(&pod.Spec); strings.HasPrefix(name, prefix) {
+			counts[name]++
+		}
+	}
+	best := ""
+	for name, n := range counts {
+		switch {
+		case best == "" || n > counts[best]:
+			best = name
+		case n == counts[best] && (name == applied || (best != applied && name < best)):
+			best = name
+		}
+	}
+	return best
+}
+
+// tenantPods returns the tenant's pods from the pod informer.
+func (c *Controller) tenantPods(tenant *miniov2.Tenant) ([]*corev1.Pod, error) {
+	objs, err := c.podInformer.GetIndexer().ByIndex(cache.NamespaceIndex, tenant.Namespace)
+	if err != nil {
+		return nil, err
+	}
+	var pods []*corev1.Pod
+	for _, obj := range objs {
+		if pod, ok := obj.(*corev1.Pod); ok && pod.Labels[miniov2.TenantLabel] == tenant.Name {
+			pods = append(pods, pod)
+		}
+	}
+	return pods, nil
+}
+
+// configurationSecretOf returns the Secret behind the configuration volume
+// of a pod spec (statefulsets.NewPool), "" for none.
+func configurationSecretOf(spec *corev1.PodSpec) string {
+	for _, v := range spec.Volumes {
+		if v.Name != "configuration" || v.Projected == nil {
+			continue
+		}
+		for _, src := range v.Projected.Sources {
+			if src.Secret != nil {
+				return src.Secret.Name
+			}
+		}
+	}
+	return ""
+}
+
+// sourceCredentials returns a combination of env and Configuration tenant
+// credentials, read from the tenant's Secrets as they are now.
+func (c *Controller) sourceCredentials(ctx context.Context, tenant *miniov2.Tenant) (map[string][]byte, error) {
 	// Configuration for tenant can be passed using 2 different sources, tenant.spec.env and config.env secret
 	// If the user provides duplicated configuration the override order will be:
 	// tenant.Spec.Env < config.env file (k8s secret)
@@ -64,21 +164,14 @@ func (c *Controller) getTenantCredentials(ctx context.Context, tenant *miniov2.T
 	for key, val := range config {
 		tenantConfiguration[key] = val
 	}
+	return credentialsOf(tenantConfiguration)
+}
 
-	var accessKey string
-	var secretKey string
-
-	if _, ok := tenantConfiguration["accesskey"]; ok {
-		accessKey = string(tenantConfiguration["accesskey"])
-	}
-
-	if _, ok := tenantConfiguration["secretkey"]; ok {
-		secretKey = string(tenantConfiguration["secretkey"])
-	}
-
-	if accessKey == "" || secretKey == "" {
+// credentialsOf returns tenantConfiguration, and ErrEmptyRootCredentials when
+// it has no root user or no root password.
+func credentialsOf(tenantConfiguration map[string][]byte) (map[string][]byte, error) {
+	if len(tenantConfiguration["accesskey"]) == 0 || len(tenantConfiguration["secretkey"]) == 0 {
 		return tenantConfiguration, ErrEmptyRootCredentials
 	}
-
 	return tenantConfiguration, nil
 }

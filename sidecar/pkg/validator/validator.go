@@ -18,88 +18,47 @@ package validator
 
 import (
 	"bufio"
-	"context"
+	"fmt"
 	"log"
 	"os"
 	"strings"
 
-	"github.com/minio/operator/pkg/configuration"
-	"github.com/minio/operator/sidecar/pkg/common"
-	"k8s.io/client-go/kubernetes"
-
 	miniov2 "github.com/minio/operator/pkg/apis/minio.min.io/v2"
-	operatorClientset "github.com/minio/operator/pkg/client/clientset/versioned"
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/rest"
-	"k8s.io/klog/v2"
+	"github.com/minio/operator/sidecar/pkg/common"
 )
 
-// Validate checks the configuration on the seeded configuration and issues a valid one for MinIO to
-// start, however if root credentials are missing, it will exit with error
-func Validate(tenantName string) {
-	namespace := miniov2.GetNSFromFile()
+// RenderedConfigFile is where the pod gets the configuration the Operator
+// rendered for its revision: the volume "configuration" (fork note 27).
+const RenderedConfigFile = "/tmp/minio-config/config.env"
 
-	cfg, err := rest.InClusterConfig()
-	// If config is passed as a flag use that instead
-	//if kubeconfig != "" {
-	//	cfg, err = clientcmd.BuildConfigFromFlags(masterURL, kubeconfig)
-	//}
-	if err != nil {
-		panic(err)
-	}
-
-	kubeClient, err := kubernetes.NewForConfig(cfg)
-	if err != nil {
-		klog.Fatalf("Error building MinIO operatorClientset: %s", err.Error())
-	}
-
-	controllerClient, err := operatorClientset.NewForConfig(cfg)
-	if err != nil {
-		klog.Fatalf("Error building MinIO operatorClientset: %s", err.Error())
-	}
-
-	ctx := context.Background()
-
-	// get the only tenant in this namespace
-	tenant, err := controllerClient.MinioV2().Tenants(namespace).Get(ctx, tenantName, metav1.GetOptions{})
-	if err != nil {
-		log.Println(err)
-		panic(err)
-	}
-	tenant.EnsureDefaults()
-	// get tenant config secret
-	configSecret, err := kubeClient.CoreV1().Secrets(namespace).Get(ctx, tenant.Spec.Configuration.Name, metav1.GetOptions{})
-	if err != nil {
-		log.Println(err)
-		panic(err)
-	}
-
-	getSecret := func(name string) (*corev1.Secret, error) {
-		return kubeClient.CoreV1().Secrets(namespace).Get(ctx, name, metav1.GetOptions{})
-	}
-	fileContents, rootUserFound, rootPwdFound, err := configuration.GetFullTenantConfig(tenant, configSecret, getSecret)
-	if err != nil {
-		// A variable whose value cannot be resolved must not reach MinIO as an empty
-		// value: stop here, the pod does not start until the reference resolves.
+// Validate copies the configuration the Operator rendered for the pod's
+// revision to where MinIO reads it. The Operator has checked it already: it
+// does not render a configuration without root credentials or with a value
+// it cannot resolve. Neither the Tenant nor any other Secret is read here,
+// so a pod that starts for any reason gets the configuration of its
+// revision. The tenant name is not used any more; the flag stays so that
+// the pod templates keep their arguments.
+func Validate(_ string) {
+	if err := CopyRenderedConfig(RenderedConfigFile, miniov2.CfgFile); err != nil {
+		// Without the file MinIO would start without the tenant's configuration:
+		// stop here, the init container fails and the kubelet runs it again.
 		log.Println(err)
 		log.Println("MinIO won't start")
 		os.Exit(1)
 	}
+}
 
-	if !rootUserFound || !rootPwdFound {
-		log.Println("Missing root credentials in the configuration.")
-		log.Println("MinIO won't start")
-		os.Exit(1)
+// CopyRenderedConfig copies the rendered configuration at src to dst in one
+// step (common.WriteConfigFile).
+func CopyRenderedConfig(src, dst string) error {
+	contents, err := os.ReadFile(src)
+	if err != nil {
+		return fmt.Errorf("rendered configuration: %w", err)
 	}
-
-	// Without the file MinIO would start without the tenant's configuration: stop
-	// here, the init container fails and the kubelet runs it again.
-	if err := common.WriteConfigFile(miniov2.CfgFile, fileContents); err != nil {
-		log.Println(err)
-		log.Println("MinIO won't start")
-		os.Exit(1)
+	if len(contents) == 0 {
+		return fmt.Errorf("rendered configuration %s is empty", src)
 	}
+	return common.WriteConfigFile(dst, string(contents))
 }
 
 // ReadTmpConfig reads the seeded configuration from a tmp location
