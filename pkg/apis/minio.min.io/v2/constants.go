@@ -65,6 +65,21 @@ const ZoneLabel = "v1.min.io/zone"
 // Revision is applied to all statefulsets
 const Revision = "min.io/revision"
 
+// RestartsAnnotation on a Tenant chooses who restarts its pods after a change
+// of the pod template. Absent: the Operator, with the pool StatefulSets on
+// OnDelete (fork note 22). RestartsStatefulSet: the StatefulSet controller,
+// one pod at a time, with RollingUpdate.
+const RestartsAnnotation = "v1.min.io/restarts"
+
+// RestartsStatefulSet is the value of RestartsAnnotation that keeps
+// RollingUpdate.
+const RestartsStatefulSet = "statefulset"
+
+// RestartTargetAnnotation carries the target of an Operator-driven restart,
+// the hash of the desired pod templates of all pools, on each pool
+// StatefulSet and on each pod brought to it.
+const RestartTargetAnnotation = "v1.min.io/restart-target"
+
 // MinIOPort specifies the default Tenant port number.
 const MinIOPort = 9000
 
