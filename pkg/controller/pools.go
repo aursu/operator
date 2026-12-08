@@ -176,3 +176,36 @@ func (c *Controller) restartInitializedPool(ctx context.Context, tenant *miniov2
 
 	return nil
 }
+
+// poolsInitialized marks every pool of the tenant initialized: the servers
+// of the pools it had before have restarted with the arguments that name
+// the new ones (an expansion with Operator-driven restarts, fork note 28).
+func (c *Controller) poolsInitialized(ctx context.Context, tenant *miniov2.Tenant) (*miniov2.Tenant, error) {
+	var names []string
+	for i := range tenant.Spec.Pools {
+		status := poolStatusOf(tenant, tenant.PoolStatefulsetName(&tenant.Spec.Pools[i]))
+		if status != nil && status.State != miniov2.PoolInitialized {
+			status.State = miniov2.PoolInitialized
+			names = append(names, status.SSName)
+		}
+	}
+	if len(names) == 0 {
+		return tenant, nil
+	}
+	updated, err := c.updatePoolStatus(ctx, tenant)
+	if err != nil {
+		return tenant, err
+	}
+	c.recorder.Event(updated, corev1.EventTypeNormal, "PoolInitialized",
+		fmt.Sprintf("Every server restarted with the new pools: %s", strings.Join(names, ", ")))
+	return updated, nil
+}
+
+// missingCredentials reports a tenant without root credentials, as before
+// the Operator rendered the configuration.
+func (c *Controller) missingCredentials(ctx context.Context, tenant *miniov2.Tenant) {
+	if _, err := c.updateTenantStatus(ctx, tenant, ErrEmptyRootCredentials.Error(), 0); err != nil {
+		klog.V(2).Info(err.Error())
+	}
+	c.recorder.Event(tenant, corev1.EventTypeWarning, "MissingCreds", "Tenant is missing root credentials")
+}

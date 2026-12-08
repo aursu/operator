@@ -163,13 +163,23 @@ pod with that template and restarts it by what differs:
 | Pod labels or annotations | `poolsMetadata` | patched on the running pods, nothing restarts |
 | The pod template, not the binary or the configuration | resources, probes, affinity, tolerations, the sidecar image (an Operator upgrade that changes only that) | one pod at a time; the next one only when every pod is Ready and every server sees all its drives |
 | The MinIO image (`spec.image`) | | the image is pulled first on every node with a pod of the tenant; then every pod is deleted at once |
-| The configuration | `spec.env`, the pools, a domain, KES, the configuration Secret or a Secret a `valueFrom` refers to (on confirmation, see "Changing the configuration") | every pod deleted at once |
+| The configuration | `spec.env`, a pool added, a domain, KES, the configuration Secret or a Secret a `valueFrom` refers to (on confirmation, see "Changing the configuration") | every pod deleted at once |
 
 Before a restart, a pod from each new template is checked by a dry run (Pod
 Security, quotas, webhooks). A restart waits (`Blocked`) while the tenant is not
 green, while KES is not ready, and, for an image or configuration change, while a
 pool is `OrderedReady` with a readiness or startup probe on the MinIO container
-(see "No readiness probe" below). `status.restart` shows the target, the class,
+(see "No readiness probe" below). A pool added to a running tenant is the
+exception to the first: its servers wait for the others, so the tenant is not
+green until every server has restarted with the new pool, and that restart does
+not wait for it.
+
+**With a ResourceQuota in the tenant's namespace.** The dry run asks for one pod
+more than the tenant has. A quota with no room for it does not stop a restart
+that leaves the pods' resource requests as they are; one that raises them needs
+the room (`Failed`, `RestartValidationFailed`). An image change also needs room
+for the pods that pull the image first, one per node, 100m CPU and 128Mi each,
+for as long as the pull takes (`Failed`, `RestartPrePullRefused` otherwise). `status.restart` shows the target, the class,
 the phase (`Blocked`, `PrePulling`, `Applying`, `Failed`, `Done`) and the pods
 updated; events `Restart*` say what happened:
 

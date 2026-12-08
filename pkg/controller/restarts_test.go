@@ -21,15 +21,19 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 
 	miniov2 "github.com/minio/operator/pkg/apis/minio.min.io/v2"
 	"github.com/minio/operator/pkg/restarts"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 )
@@ -152,10 +156,15 @@ func TestPrePullPod(t *testing.T) {
 	tenant := &miniov2.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "t1", Namespace: "ns", UID: "tenant-uid"}}
 	template := restartTemplate("minio:v2")
 	template.Spec.Containers[0].SecurityContext = &corev1.SecurityContext{RunAsNonRoot: new(bool)}
-	pod := prePullPod(tenant, &template, "0123456789abcdef", "minio:v2", "node-a", 3)
+	pod := prePullPod(tenant, &template, "0123456789abcdef", "minio:v2", "node-a")
 
-	if pod.Name != "t1-prepull-01234567-3" || pod.Spec.NodeName != "node-a" {
+	// named after the node, so that a sync finds the pod of a node again
+	// whatever the other nodes are
+	if pod.Name != prePullPodName(tenant, "0123456789abcdef", "node-a") || !strings.HasPrefix(pod.Name, "t1-prepull-01234567-") || pod.Spec.NodeName != "node-a" {
 		t.Errorf("pod %s on %s", pod.Name, pod.Spec.NodeName)
+	}
+	if pod.Name == prePullPodName(tenant, "0123456789abcdef", "node-b") {
+		t.Errorf("two nodes share the pod name %s", pod.Name)
 	}
 	if _, ok := pod.Labels[miniov2.TenantLabel]; ok {
 		t.Errorf("a pre-pull pod must not carry the tenant label")
@@ -343,5 +352,180 @@ func TestRestartPreconditionsDesiredProbe(t *testing.T) {
 	blockers := c.restartPreconditions(tenant, []restartPool{{live: live}}, view).Check()
 	if _, ok := blockers[restarts.BlockerOrderedReadyWithProbe]; !ok || len(blockers) != 1 {
 		t.Errorf("blockers %v, want only %s", blockers, restarts.BlockerOrderedReadyWithProbe)
+	}
+}
+
+// An expansion is not held back by the tenant's health: the new pool's
+// servers wait for the others, so it is not green until the restart is done.
+func TestRestartPreconditionsExpanding(t *testing.T) {
+	live := &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{Name: "t1-pool-0", Namespace: "ns"},
+		Spec:       appsv1.StatefulSetSpec{PodManagementPolicy: appsv1.ParallelPodManagement, Template: restartTemplate("minio:v1")},
+	}
+	view := &restartView{class: restarts.ClassServers, desired: map[string]*appsv1.StatefulSet{live.Name: live}}
+	tenant := &miniov2.Tenant{Status: miniov2.TenantStatus{HealthStatus: miniov2.HealthStatusRed}}
+	c := &Controller{}
+	p := c.restartPreconditions(tenant, []restartPool{{live: live}}, view)
+	if blockers := p.Check(); len(blockers) != 1 {
+		t.Errorf("blockers %v, want TenantNotHealthy", blockers)
+	}
+	p.Expanding = true
+	if blockers := p.Check(); len(blockers) != 0 {
+		t.Errorf("expanding: blockers %v, want none", blockers)
+	}
+}
+
+func quotaError() error {
+	return k8serrors.NewForbidden(schema.GroupResource{Resource: "pods"}, "t1-pool-0-restart-check",
+		errors.New("exceeded quota: tenant, requested: pods=1, used: pods=4, limited: pods=4"))
+}
+
+// A quota with no room for one more pod does not fail the validation of a
+// restart that replaces pods with the same resources; it does when the new
+// template asks for more, and any other refusal does.
+func TestValidateRestartQuota(t *testing.T) {
+	ss := restartSS("t1-pool-0", "minio:v1")
+	ss.UID = "uid-ss"
+	pod := func(name string) *corev1.Pod {
+		p := readyPod(name, "node-a")
+		p.Namespace = "ns"
+		p.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(ss, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}
+		return p
+	}
+	old := restartTemplate("minio:v1")
+	bigger := restartTemplate("minio:v2")
+	bigger.Spec.Containers[0].Resources.Requests = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")}
+	for _, tt := range []struct {
+		name    string
+		desired corev1.PodTemplateSpec
+		refusal error
+		wantErr bool
+	}{
+		{"accepted", restartTemplate("minio:v2"), nil, false},
+		{"quota full, same resources", restartTemplate("minio:v2"), quotaError(), false},
+		{"quota full, more resources", bigger, quotaError(), true},
+		{"refused by a policy", restartTemplate("minio:v2"), k8serrors.NewForbidden(schema.GroupResource{Resource: "pods"}, "x", errors.New("violates PodSecurity")), true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			client := fake.NewSimpleClientset()
+			client.PrependReactor("create", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+				return true, nil, tt.refusal
+			})
+			desired := ss.DeepCopy()
+			desired.Spec.Template = tt.desired
+			view := &restartView{
+				desired: map[string]*appsv1.StatefulSet{ss.Name: desired},
+				live:    map[string]*appsv1.StatefulSet{ss.Name: ss},
+				states: []restarts.PodState{
+					{Pod: pod("t1-pool-0-0"), Class: restarts.ClassServersImage, Template: &old},
+					{Pod: pod("t1-pool-0-1"), Class: restarts.ClassNone, Template: &tt.desired},
+				},
+			}
+			c := &Controller{kubeClientSet: client}
+			err := c.validateRestart(context.Background(), view)
+			if (err != nil) != tt.wantErr {
+				t.Errorf("error %v, want error: %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func prePullTestPod(node string, age time.Duration, phase corev1.PodPhase, reason string, state corev1.ContainerState) corev1.Pod {
+	pod := corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "pull-" + node, CreationTimestamp: metav1.NewTime(time.Now().Add(-age))},
+		Spec:       corev1.PodSpec{NodeName: node},
+		Status:     corev1.PodStatus{Phase: phase, Reason: reason},
+	}
+	if state != (corev1.ContainerState{}) {
+		pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "pull", State: state}}
+	}
+	return pod
+}
+
+// The pre-pull is done when a pod has run on every node that needs the
+// image; a pod its node refused, one that cannot pull and one that does not
+// start are named, and a node without a pod is waited for.
+func TestPrePullProgress(t *testing.T) {
+	ran := corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1}}
+	backoff := corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff"}}
+	creating := corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ContainerCreating"}}
+	none := corev1.ContainerState{}
+	for _, tt := range []struct {
+		name     string
+		pods     []corev1.Pod
+		nodes    []string
+		wantDone bool
+		wantIn   []string
+	}{
+		{"every node pulled", []corev1.Pod{
+			prePullTestPod("a", time.Second, corev1.PodFailed, "", ran),
+			prePullTestPod("b", time.Second, corev1.PodRunning, "", corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}),
+		}, []string{"a", "b"}, true, nil},
+		{"a node without a pod yet", []corev1.Pod{prePullTestPod("a", time.Second, corev1.PodSucceeded, "", ran)}, []string{"a", "b"}, false, nil},
+		{"a pod of a node no longer needed", []corev1.Pod{
+			prePullTestPod("a", time.Second, corev1.PodSucceeded, "", ran),
+			prePullTestPod("gone", time.Hour, corev1.PodPending, "", none),
+		}, []string{"a"}, true, nil},
+		{"refused by the kubelet", []corev1.Pod{prePullTestPod("a", time.Second, corev1.PodFailed, "OutOfcpu", none)}, []string{"a"}, false, []string{"pull-a on a: OutOfcpu"}},
+		{"cannot pull", []corev1.Pod{prePullTestPod("a", time.Second, corev1.PodPending, "", backoff)}, []string{"a"}, false, []string{"ImagePullBackOff"}},
+		{"starting", []corev1.Pod{prePullTestPod("a", time.Minute, corev1.PodPending, "", creating)}, []string{"a"}, false, nil},
+		{"not started for long", []corev1.Pod{prePullTestPod("a", 7*time.Minute, corev1.PodPending, "", none)}, []string{"a"}, false, []string{"not started for 7m"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			done, message := prePullProgress(tt.pods, tt.nodes, time.Now())
+			if done != tt.wantDone {
+				t.Errorf("done %v, want %v (%s)", done, tt.wantDone, message)
+			}
+			if len(tt.wantIn) == 0 && message != "" {
+				t.Errorf("message %q, want none", message)
+			}
+			for _, want := range tt.wantIn {
+				if !strings.Contains(message, want) {
+					t.Errorf("message %q, want %q in it", message, want)
+				}
+			}
+		})
+	}
+}
+
+// prePull creates the missing pods, replaces a pod its node refused once it
+// is older than the retry time, and returns the quota's refusal.
+func TestPrePull(t *testing.T) {
+	tenant := &miniov2.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "t1", Namespace: "ns", UID: "tenant-uid"}}
+	ss := restartSS("t1-pool-0", "minio:v2")
+	view := &restartView{target: "0123456789abcdef", desired: map[string]*appsv1.StatefulSet{ss.Name: ss}}
+	ctx := context.Background()
+
+	refused := prePullPod(tenant, &ss.Spec.Template, view.target, "minio:v2", "node-a")
+	refused.CreationTimestamp = metav1.NewTime(time.Now().Add(-2 * prePullRetry))
+	refused.Status = corev1.PodStatus{Phase: corev1.PodFailed, Reason: "OutOfpods"}
+	client := fake.NewSimpleClientset(refused)
+	c := &Controller{kubeClientSet: client}
+
+	done, message, err := c.prePull(ctx, tenant, view, "minio:v2", []string{"node-a", "node-b"})
+	if err != nil || done || !strings.Contains(message, "OutOfpods") {
+		t.Fatalf("done %v, message %q, error %v", done, message, err)
+	}
+	if _, err := client.CoreV1().Pods("ns").Get(ctx, refused.Name, metav1.GetOptions{}); !k8serrors.IsNotFound(err) {
+		t.Errorf("the refused pod is still there: %v", err)
+	}
+	if _, err := client.CoreV1().Pods("ns").Get(ctx, prePullPodName(tenant, view.target, "node-b"), metav1.GetOptions{}); err != nil {
+		t.Errorf("no pod for node-b: %v", err)
+	}
+	// the next sync puts a new pod on node-a
+	if _, _, err := c.prePull(ctx, tenant, view, "minio:v2", []string{"node-a", "node-b"}); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := client.CoreV1().Pods("ns").Get(ctx, refused.Name, metav1.GetOptions{}); err != nil || again.Status.Phase == corev1.PodFailed {
+		t.Errorf("node-a has no new pod: %v", err)
+	}
+
+	client = fake.NewSimpleClientset()
+	client.PrependReactor("create", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, quotaError()
+	})
+	c = &Controller{kubeClientSet: client}
+	if _, _, err := c.prePull(ctx, tenant, view, "minio:v2", []string{"node-a"}); !k8serrors.IsForbidden(err) {
+		t.Errorf("error %v, want the quota's refusal", err)
 	}
 }

@@ -48,6 +48,10 @@ type Preconditions struct {
 	Class Class
 	// Health is the tenant's health status.
 	Health miniov2.HealthStatus
+	// Expanding says that a pool was added and its servers wait for the
+	// others to restart with the new arguments: the tenant is not healthy
+	// until that restart is done, so its health does not hold it back.
+	Expanding bool
 	// KES is the tenant's KES StatefulSet, nil for a tenant without KES.
 	KES *appsv1.StatefulSet
 	// Pools are the tenant's pool StatefulSets as they are live.
@@ -67,7 +71,7 @@ func (p Preconditions) Check() map[Blocker]string {
 		// Nothing restarts.
 		return blockers
 	}
-	if p.Health != miniov2.HealthStatusGreen {
+	if p.Health != miniov2.HealthStatusGreen && !p.Expanding {
 		blockers[BlockerTenantNotHealthy] = fmt.Sprintf("health is %q", p.Health)
 	}
 	if p.KES != nil && !StatefulSetSettled(p.KES) {
