@@ -140,6 +140,54 @@ read per pod directly. A request fails on an error or after 3 s.
   the API server refuses, and the pre-pull catches an image that cannot be
   pulled. A binary that starts and then fails is not caught.
 
+## Fixed after a review of the building blocks
+
+A review of PR A (note 24) found five faults. Four of them are reached only
+now, through this sync, so they are fixed here:
+
+- **A probe the change adds was not seen.** The preconditions are checked
+  before the templates are written, and not again while the restart is
+  `Applying` for the same target. An `OrderedReady` pool without a probe,
+  changed in one step to a new image and a readiness probe, passed the
+  check on its live template. Every pod was then deleted, and pod 0 waited
+  for ever. `Preconditions.Desired` now carries the desired template of
+  each pool, and a probe in either template blocks.
+- **A pod deletion was expected after the request.** An unscheduled pod is
+  removed at once, and the informer could report it gone before `Delete`
+  returned. The deletion recorded afterwards was never observed, and the
+  tenant waited out the 5-minute expectations ttl. The deletion is now
+  expected before the request and forgotten (`ForgetDeletion`) when the
+  request fails. The test delivers the observation inside `Delete`; with
+  the old order it fails.
+- **The configuration volume on one side only was `Template`.**
+  `statefulsets.NewPool` mounts it only when the tenant has a configuration
+  Secret, so adding or removing `spec.configuration` rolled one pod at a
+  time. It is now `Servers`, and so is a template without the MinIO
+  container.
+- **A pod whose MinIO container never started was not unstartable.** The
+  pod is `Running` as soon as the sidecar runs. A MinIO container waiting
+  for a reason outside the list was never caught. Now a MinIO container
+  that has not run once (no run, none ended, no restart) for longer than
+  the `NotReady` limit since the pod was created makes the pod unstartable.
+  `ErrImageNeverPull` and `RunContainerError` join the waiting reasons.
+- **A KES StatefulSet at zero replicas counted as settled** (0 of 0
+  ready). It now blocks.
+
+`status.restart.podsUpdated` lost `omitempty`, so a restart that has not
+replaced a pod yet shows 0 of `podsTotal`. It keeps `+optional`, and the
+regenerated `restart` block of the CRD is byte-identical.
+
+Not changed:
+
+- **Pod order by name** (`pool-0-10` before `pool-0-2`). No decision
+  depends on it.
+- **nil checks in `TemplateFromRevision` and `TargetHash`.** No caller
+  passes nil.
+- **Immutable StatefulSet fields in the dry run.** The candidate is the live
+  StatefulSet with only the template and the strategy replaced.
+- **`KES == nil` when KES is enabled.** The sync already puts in a
+  placeholder that is not settled when the StatefulSet is missing.
+
 ## Limits
 
 - What the sync writes before the pools is not validated. That covers a
@@ -147,6 +195,10 @@ read per pod directly. A request fails on an error or after 3 s.
   (note 20), which comes back with the Tenant's template at once.
 - A sidecar-only change (an Operator upgrade) rolls like Template until
   Delivery 4. `updateServer` is not called in the default mode.
+- For Delivery 4: `ServersImage` absorbs `Sidecar` and `Metadata`. An
+  in-place image patch for `ServersImage` must patch the sidecar and init
+  images and the pod metadata too, or the pod gets the new
+  `controller-revision-hash` with the old sidecar.
 - The configuration (`config.env`) is not part of the template until
   Delivery 3. A change of `spec.env` or of the configuration Secret reaches
   the servers as before.
