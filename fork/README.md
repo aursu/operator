@@ -69,3 +69,4 @@ A release `v7.1.1-aursu.<N>` is a pull request, then a tag; the tag starts
 | 22 | [The Operator restarts the servers (design, issue #31)](notes/22-operator-driven-restarts.md) |
 | 23 | [No in-place update attempt for an image without update artifacts](notes/23-skip-inplace-without-signature.md) |
 | 24 | [Restart building blocks: classification, revisions, preconditions, expectations](notes/24-restart-building-blocks.md) |
+| 25 | [The Operator restarts the pool pods, by class](notes/25-operator-restarts-by-class.md) |
