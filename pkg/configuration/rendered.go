@@ -48,6 +48,10 @@ type Sources struct {
 	Configuration string `json:"configuration,omitempty"`
 	// ConfigEnv is the config.env key of that Secret.
 	ConfigEnv string `json:"configEnv,omitempty"`
+	// ConfigurationMissing says that the configuration Secret does not
+	// exist. Such sources render nothing; an applied configuration is held
+	// while it lasts, as for a referenced Secret that is gone.
+	ConfigurationMissing bool `json:"configurationMissing,omitempty"`
 	// Values are the Secret keys that spec.env refers to through valueFrom,
 	// by "<secret>/<key>": the value, or nil when the Secret or the key does
 	// not exist. Only the keys referred to are kept, not whole Secrets.
@@ -63,19 +67,24 @@ func sourceKey(secret, key string) string {
 // CollectSources reads the tenant's configuration Secret and the Secret keys
 // its env refers to. A referenced Secret or key that does not exist is
 // recorded as absent: whether that is an error is the render's decision
-// (an optional reference is left out). A configuration Secret that does not
-// exist, or any failure to read a Secret other than its absence, is an
+// (an optional reference is left out). So is a configuration Secret that
+// does not exist: it renders nothing, and an applied configuration is held
+// meanwhile. Any failure to read a Secret other than its absence is an
 // error.
 func CollectSources(tenant *miniov2.Tenant, getSecret SecretGetter) (Sources, error) {
 	sources := Sources{}
 	if tenant.HasConfigurationSecret() {
 		name := tenant.Spec.Configuration.Name
 		secret, err := getSecret(name)
-		if err != nil {
+		switch {
+		case apierrors.IsNotFound(err):
+			sources.ConfigurationMissing = true
+		case err != nil:
 			return Sources{}, fmt.Errorf("configuration secret %q: %w", name, err)
+		default:
+			sources.ConfigEnv = string(secret.Data["config.env"])
 		}
 		sources.Configuration = name
-		sources.ConfigEnv = string(secret.Data["config.env"])
 	}
 	secrets := map[string]*corev1.Secret{}
 	for _, e := range tenant.GetEnvVars() {
@@ -112,9 +121,10 @@ func CollectSources(tenant *miniov2.Tenant, getSecret SecretGetter) (Sources, er
 // what it did not use comes from fresh. A new reference in the Tenant, or
 // another configuration Secret, is a change of the Tenant and is not held.
 func Hold(applied *Sources, fresh Sources) Sources {
-	held := Sources{Configuration: fresh.Configuration, ConfigEnv: fresh.ConfigEnv}
+	held := Sources{Configuration: fresh.Configuration, ConfigEnv: fresh.ConfigEnv, ConfigurationMissing: fresh.ConfigurationMissing}
 	if applied != nil && applied.Configuration == fresh.Configuration {
 		held.ConfigEnv = applied.ConfigEnv
+		held.ConfigurationMissing = applied.ConfigurationMissing
 	}
 	if fresh.Values != nil {
 		held.Values = make(map[string]*string, len(fresh.Values))
@@ -163,6 +173,9 @@ var ErrNoRootCredentials = errors.New("the configuration has no root user or no 
 // Render returns the config.env of the tenant's servers from the tenant and
 // the sources, as the init container wrote it before (GetFullTenantConfig).
 func Render(tenant *miniov2.Tenant, sources Sources) (Rendered, error) {
+	if sources.ConfigurationMissing {
+		return Rendered{}, fmt.Errorf("configuration secret %q does not exist", sources.Configuration)
+	}
 	var configSecret *corev1.Secret
 	if sources.Configuration != "" {
 		configSecret = &corev1.Secret{

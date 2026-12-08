@@ -315,11 +315,59 @@ func TestSyncConfigurationNotRendered(t *testing.T) {
 		t.Errorf("%d rendered Secrets, want none", len(list.Items))
 	}
 
-	// a missing configuration Secret is an error of its own
+	// so is a tenant whose configuration Secret does not exist
 	kube = fake.NewSimpleClientset()
 	c, _ = configController(kube, base)
-	if _, _, err := syncAt(t, c, base, nil, nil); !k8serrors.IsNotFound(err) {
-		t.Errorf("error %v, want NotFound", err)
+	_, status, err = syncAt(t, c, base, nil, nil)
+	if !errors.Is(err, errConfigurationNotRendered) || status == nil || !strings.Contains(status.Message, "t1-env-configuration") {
+		t.Errorf("error %v, status %+v: want errConfigurationNotRendered and the Secret named", err, status)
+	}
+}
+
+// The configuration Secret of a running tenant is deleted: the applied
+// configuration stays in the pod templates, the status says what is missing,
+// and the Secret coming back clears it.
+func TestSyncConfigurationSecretDeleted(t *testing.T) {
+	ctx := context.Background()
+	base := configTenant()
+	kube := fake.NewSimpleClientset(
+		secret("t1-env-configuration", map[string]string{"config.env": configEnv("p1")}),
+		secret("oidc", map[string]string{"secret": "s1"}),
+	)
+	c, recorder := configController(kube, base)
+	first, status, err := syncAt(t, c, base, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applied := status.Applied
+
+	if err := kube.CoreV1().Secrets("ns").Delete(ctx, "t1-env-configuration", metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	drain(recorder)
+	cfg, status, err := syncAt(t, c, base, status, nil)
+	if err != nil {
+		t.Fatalf("the sync stopped: %v", err)
+	}
+	if cfg.secret != first.secret || status.Applied != applied || status.Pending != "" || !strings.Contains(status.Message, "t1-env-configuration") {
+		t.Errorf("secret %s, status %+v: want %s held and the Secret named", cfg.secret, status, applied)
+	}
+	if _, ok := cfg.seeded["MINIO_ROOT_PASSWORD"]; !ok {
+		t.Errorf("seeded %v: the held configuration Secret's variables are missing", cfg.seeded)
+	}
+	if !hasEvent(drain(recorder), "ConfigurationInvalid") {
+		t.Error("no ConfigurationInvalid event")
+	}
+
+	if _, err := kube.CoreV1().Secrets("ns").Create(ctx, secret("t1-env-configuration", map[string]string{"config.env": configEnv("p1")}), metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	_, status, err = syncAt(t, c, base, status, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Applied != applied || status.Pending != "" || status.Message != "" {
+		t.Errorf("status %+v, want %s applied and nothing else", status, applied)
 	}
 }
 

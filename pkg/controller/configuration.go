@@ -68,9 +68,6 @@ func (c *Controller) syncConfiguration(ctx context.Context, tenant *miniov2.Tena
 	}
 	fresh, err := configuration.CollectSources(tenant, getSecret)
 	if err != nil {
-		if k8serrors.IsNotFound(err) {
-			c.recorder.Event(tenant, corev1.EventTypeWarning, "NotFound", err.Error())
-		}
 		return nil, err
 	}
 

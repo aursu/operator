@@ -156,9 +156,10 @@ func (c *Controller) sourceCredentials(ctx context.Context, tenant *miniov2.Tena
 		tenantConfiguration[config.Name] = []byte(config.Value)
 	}
 
-	// Load tenant configuration from file
+	// Load tenant configuration from file. Without the Secret there are no
+	// credentials; the configuration step reports that it is missing.
 	config, err := c.getTenantConfiguration(ctx, tenant)
-	if err != nil {
+	if err != nil && !k8serrors.IsNotFound(err) {
 		return nil, err
 	}
 	for key, val := range config {
