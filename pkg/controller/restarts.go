@@ -69,6 +69,10 @@ const (
 	restartFailedRequeue     = 60 * time.Second
 	restartProgressRequeue   = 2 * time.Second
 	restartStorageInfoWindow = 10 * time.Second
+
+	// restartStatusAttempts is how often a write of status.restart is tried
+	// on conflicts, each time on a fresh read.
+	restartStatusAttempts = 5
 )
 
 // restartPool is one pool of a tenant as the sync sees it.
@@ -146,12 +150,15 @@ func (c *Controller) syncRestarts(ctx context.Context, tenant *miniov2.Tenant, p
 			return restartProgressRequeue, nil
 		}
 		if !sameTarget || status.Phase != miniov2.RestartPhaseDone {
-			if sameTarget && status.Phase == miniov2.RestartPhaseApplying {
-				c.recorder.Event(tenant, corev1.EventTypeNormal, "RestartDone",
-					fmt.Sprintf("Every pod runs the target %s", view.target))
-			}
+			// The event goes out once the status says so: a write that fails
+			// is retried by the next sync, which would emit it again.
+			done := sameTarget && status.Phase == miniov2.RestartPhaseApplying
 			if _, err := c.setRestartStatus(ctx, tenant, view, miniov2.RestartPhaseDone, nil, ""); err != nil {
 				return 0, err
+			}
+			if done {
+				c.recorder.Event(tenant, corev1.EventTypeNormal, "RestartDone",
+					fmt.Sprintf("Every pod runs the target %s", view.target))
 			}
 		}
 		return 0, nil
@@ -188,14 +195,14 @@ func (c *Controller) syncRestarts(ctx context.Context, tenant *miniov2.Tenant, p
 				return 0, err
 			}
 			if !done {
-				if !prePulling {
-					c.recorder.Event(tenant, corev1.EventTypeNormal, "RestartPrePulling",
-						fmt.Sprintf("Pulling %s on %d nodes before the restart to %s", prePullNames(images), len(nodes), view.target))
-				}
 				if !prePulling || message != status.Message {
 					if _, err := c.setRestartStatus(ctx, tenant, view, miniov2.RestartPhasePrePulling, nil, message); err != nil {
 						return 0, err
 					}
+				}
+				if !prePulling {
+					c.recorder.Event(tenant, corev1.EventTypeNormal, "RestartPrePulling",
+						fmt.Sprintf("Pulling %s on %d nodes before the restart to %s", prePullNames(images), len(nodes), view.target))
 				}
 				return restartProgressRequeue, nil
 			}
@@ -212,13 +219,6 @@ func (c *Controller) syncRestarts(ctx context.Context, tenant *miniov2.Tenant, p
 		if err := c.deletePrePullPods(ctx, tenant); err != nil {
 			return 0, err
 		}
-		if view.class == restarts.ClassNone {
-			c.recorder.Event(tenant, corev1.EventTypeNormal, "RestartTargetRecorded",
-				fmt.Sprintf("Target %s recorded; no pod needs a restart", view.target))
-		} else {
-			c.recorder.Event(tenant, corev1.EventTypeNormal, "RestartStarted",
-				fmt.Sprintf("Pod templates written, target %s, class %s", view.target, view.class))
-		}
 		phase := miniov2.RestartPhaseApplying
 		names, message := blockerList(blockers)
 		if len(blockers) > 0 {
@@ -226,6 +226,13 @@ func (c *Controller) syncRestarts(ctx context.Context, tenant *miniov2.Tenant, p
 		}
 		if _, err := c.setRestartStatus(ctx, tenant, view, phase, names, message); err != nil {
 			return 0, err
+		}
+		if view.class == restarts.ClassNone {
+			c.recorder.Event(tenant, corev1.EventTypeNormal, "RestartTargetRecorded",
+				fmt.Sprintf("Target %s recorded; no pod needs a restart", view.target))
+		} else {
+			c.recorder.Event(tenant, corev1.EventTypeNormal, "RestartStarted",
+				fmt.Sprintf("Pod templates written, target %s, class %s", view.target, view.class))
 		}
 		return time.Second, nil
 	}
@@ -507,12 +514,13 @@ func (c *Controller) restartPreconditions(tenant *miniov2.Tenant, pools []restar
 func (c *Controller) restartBlocked(ctx context.Context, tenant *miniov2.Tenant, view *restartView, blockers map[restarts.Blocker]string) (time.Duration, error) {
 	status := tenant.Status.Restart
 	names, message := blockerList(blockers)
-	if status == nil || status.Target != view.target || status.Phase != miniov2.RestartPhaseBlocked || status.Message != message {
-		c.recorder.Event(tenant, corev1.EventTypeWarning, "RestartBlocked",
-			fmt.Sprintf("Restart to %s (class %s) waits: %s", view.target, view.class, message))
-	}
+	changed := status == nil || status.Target != view.target || status.Phase != miniov2.RestartPhaseBlocked || status.Message != message
 	if _, err := c.setRestartStatus(ctx, tenant, view, miniov2.RestartPhaseBlocked, names, message); err != nil {
 		return 0, err
+	}
+	if changed {
+		c.recorder.Event(tenant, corev1.EventTypeWarning, "RestartBlocked",
+			fmt.Sprintf("Restart to %s (class %s) waits: %s", view.target, view.class, message))
 	}
 	return restartBlockedRequeue, nil
 }
@@ -520,11 +528,12 @@ func (c *Controller) restartBlocked(ctx context.Context, tenant *miniov2.Tenant,
 // restartFailed records why the restart cannot start and tries again later.
 func (c *Controller) restartFailed(ctx context.Context, tenant *miniov2.Tenant, view *restartView, reason, message string) (time.Duration, error) {
 	status := tenant.Status.Restart
-	if status == nil || status.Target != view.target || status.Phase != miniov2.RestartPhaseFailed || status.Message != message {
-		c.recorder.Event(tenant, corev1.EventTypeWarning, reason, message)
-	}
+	changed := status == nil || status.Target != view.target || status.Phase != miniov2.RestartPhaseFailed || status.Message != message
 	if _, err := c.setRestartStatus(ctx, tenant, view, miniov2.RestartPhaseFailed, nil, message); err != nil {
 		return 0, err
+	}
+	if changed {
+		c.recorder.Event(tenant, corev1.EventTypeWarning, reason, message)
 	}
 	return restartFailedRequeue, nil
 }
@@ -603,7 +612,11 @@ func (c *Controller) setRestartStatus(ctx context.Context, tenant *miniov2.Tenan
 			*tenant = *t
 			return tenant, nil
 		}
-		if !k8serrors.IsConflict(err) || attempt > 0 {
+		// Other writers of the status (the health check writes every second
+		// while the tenant is not green) can win more than one round; a
+		// restart status lost here kept the tenant Applying until the
+		// queue's backoff ran out (fork note 41).
+		if !k8serrors.IsConflict(err) || attempt >= restartStatusAttempts-1 {
 			return tenant, err
 		}
 		if base, err = c.minioClientSet.MinioV2().Tenants(tenant.Namespace).Get(ctx, tenant.Name, metav1.GetOptions{}); err != nil {
