@@ -82,3 +82,4 @@ A release `v7.1.1-aursu.<N>` is a pull request, then a tag; the tag starts
 | 35 | [Lowering the pods' resources under a full quota is not refused](notes/35-restart-quota-lower-requests.md) |
 | 36 | [An optional reference made required applies at once; a clearer "not found"](notes/36-config-required-reference.md) |
 | 37 | [go.mod tidied](notes/37-go-mod-tidy.md) |
+| 41 | [The restart status is written before its event, and survives conflicts](notes/41-restart-status-write.md) |
