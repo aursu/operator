@@ -78,3 +78,4 @@ A release `v7.1.1-aursu.<N>` is a pull request, then a tag; the tag starts
 | 31 | [In-place image patch building blocks](notes/31-in-place-patch-building-blocks.md) |
 | 32 | [The Operator patches images in place: a new MinIO image, an Operator upgrade](notes/32-in-place-image-patch.md) |
 | 34 | [The release workflow reads `--version` without a pipe](notes/34-version-stamp-no-pipe.md) |
+| 35 | [Lowering the pods' resources under a full quota is not refused](notes/35-restart-quota-lower-requests.md) |
