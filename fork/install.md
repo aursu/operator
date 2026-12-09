@@ -163,16 +163,23 @@ pod with that template and restarts it by what differs:
 | Pod labels or annotations | `poolsMetadata` | patched on the running pods, nothing restarts |
 | The pod template, not the binary or the configuration | resources, probes, affinity, tolerations, the sidecar image (an Operator upgrade that changes only that) | one pod at a time; the next one only when every pod is Ready and every server sees all its drives |
 | The MinIO image (`spec.image`) | | the image is pulled first on every node with a pod of the tenant; then every pod is deleted at once |
-| The configuration | `spec.env`, a pool added, a domain, KES, the configuration Secret or a Secret a `valueFrom` refers to (on confirmation, see "Changing the configuration") | every pod deleted at once |
+| The configuration | `spec.env`, a pool added or removed, a domain, KES, the configuration Secret or a Secret a `valueFrom` refers to (on confirmation, see "Changing the configuration") | every pod deleted at once; a removed pool's StatefulSet is deleted after that |
 
 Before a restart, a pod from each new template is checked by a dry run (Pod
 Security, quotas, webhooks). A restart waits (`Blocked`) while the tenant is not
 green, while KES is not ready, and, for an image or configuration change, while a
 pool is `OrderedReady` with a readiness or startup probe on the MinIO container
-(see "No readiness probe" below). A pool added to a running tenant is the
-exception to the first: its servers wait for the others, so the tenant is not
-green until every server has restarted with the new pool, and that restart does
-not wait for it.
+(see "No readiness probe" below). An image or configuration change does not wait
+for health when the tenant is red (it serves nothing, and the change may be its
+fix), when a pod cannot start (every outdated pod is replaced with it: alone on
+the new revision it could not join the others), or when a pool is being added
+(its servers wait for the others).
+
+**Removing a pool.** Decommission it first (`mc admin decommission start`),
+wait until `mc admin decommission status` says it is complete, then remove it
+from `spec.pools`. The remaining servers restart once, together, without it;
+then the Operator deletes its StatefulSet (event `PoolRemoved`). Its volumes
+stay, as for any StatefulSet.
 
 **With a ResourceQuota in the tenant's namespace.** The dry run asks for one pod
 more than the tenant has. A quota with no room for it does not stop a restart
