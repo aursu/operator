@@ -99,15 +99,16 @@ func (c *Controller) syncConfiguration(ctx context.Context, tenant *miniov2.Tena
 			return nil, err
 		}
 	}
-	// The sources of the decision, before the status names its hash: a
-	// crash between the two leaves the sources of the newer hash, and the
-	// next sync reads those of the applied one from its rendered Secret.
+	// The sources of the decision, before the status names its hash. Those
+	// of the hash the status still names are kept beside them, so a status
+	// write that fails leaves the next sync the applied sources, not the
+	// snapshot of the rendered Secret (fork note 43).
 	appliedHash := ""
 	if tenant.Status.Configuration != nil {
 		appliedHash = tenant.Status.Configuration.Applied
 	}
 	if kept == nil || appliedHash != decision.Rendered.Hash || !equality.Semantic.DeepEqual(*kept, decision.Sources) {
-		if err := c.keepSources(ctx, tenant, decision); err != nil {
+		if err := c.keepSources(ctx, tenant, decision, appliedHash, kept); err != nil {
 			return nil, err
 		}
 	}
@@ -156,8 +157,8 @@ func (c *Controller) appliedSources(ctx context.Context, tenant *miniov2.Tenant)
 	}
 	kept, err := c.kubeClientSet.CoreV1().Secrets(tenant.Namespace).Get(ctx, configuration.SourcesSecretName(tenant), metav1.GetOptions{})
 	switch {
-	case err == nil && metav1.IsControlledBy(kept, tenant) && kept.Annotations[miniov2.RenderedConfigurationLabel] == status.Applied:
-		if sources, err := configuration.SourcesFromSecret(kept); err == nil {
+	case err == nil && metav1.IsControlledBy(kept, tenant):
+		if sources, err := configuration.SourcesFor(kept, status.Applied); err == nil && sources != nil {
 			return sources, nil
 		}
 	case err != nil && !k8serrors.IsNotFound(err):
@@ -177,9 +178,14 @@ func (c *Controller) appliedSources(ctx context.Context, tenant *miniov2.Tenant)
 }
 
 // keepSources writes the sources of the decision into the tenant's sources
-// Secret.
-func (c *Controller) keepSources(ctx context.Context, tenant *miniov2.Tenant, decision configuration.Decision) error {
-	secret, err := configuration.SourcesSecret(tenant, decision.Rendered.Hash, decision.Sources)
+// Secret, beside those of the applied hash (appliedSources returned them as
+// applied); the sources of any other hash go.
+func (c *Controller) keepSources(ctx context.Context, tenant *miniov2.Tenant, decision configuration.Decision, appliedHash string, applied *configuration.Sources) error {
+	others := map[string]configuration.Sources{}
+	if appliedHash != "" && applied != nil {
+		others[appliedHash] = *applied
+	}
+	secret, err := configuration.SourcesSecret(tenant, decision.Rendered.Hash, decision.Sources, others)
 	if err != nil {
 		return err
 	}

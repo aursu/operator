@@ -796,3 +796,84 @@ func TestRenderedSecretNotCreatedWhenCached(t *testing.T) {
 		t.Error("the rendered Secret was created again although the cache has it")
 	}
 }
+
+// A change of the Tenant while a Secret value waits for confirmation, and
+// the status write of that sync fails: the next sync still holds the value
+// (fork note 43). The sources of the applied hash were overwritten by those
+// of the decision before; the fallback, the rendered Secret's first
+// snapshot, did not know the reference added later, so the value was applied
+// unconfirmed (review 03, 2.7).
+func TestSourcesKeptAcrossAFailedStatusWrite(t *testing.T) {
+	for _, failStatusWrite := range []bool{false, true} {
+		name := "status write succeeds (control)"
+		if failStatusWrite {
+			name = "status write fails once"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			base := configTenant()
+			kube := fake.NewSimpleClientset(
+				secret("t1-env-configuration", map[string]string{"config.env": configEnv("p1")}),
+				secret("oidc", map[string]string{"secret": "s1"}),
+			)
+			c, _ := configController(kube, base)
+			_, status, err := syncAt(t, c, base, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			optional := true
+			withOptional := base.DeepCopy()
+			withOptional.Spec.Env = append(withOptional.Spec.Env, corev1.EnvVar{
+				Name: "MINIO_OPTIONAL",
+				ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+					LocalObjectReference: corev1.LocalObjectReference{Name: "opt"}, Key: "key", Optional: &optional,
+				}},
+			})
+			if _, status, err = syncAt(t, c, withOptional, status, nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := kube.CoreV1().Secrets("ns").Create(ctx, secret("opt", map[string]string{"key": "unconfirmed"}), metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			if _, status, err = syncAt(t, c, withOptional, status, nil); err != nil {
+				t.Fatal(err)
+			}
+			if status.Pending == "" {
+				t.Fatalf("status %+v: the new Secret value should wait", status)
+			}
+
+			// a change of the Tenant: applies at once, the Secret value stays held
+			changed := withOptional.DeepCopy()
+			changed.Spec.Env = append(changed.Spec.Env, corev1.EnvVar{Name: "MINIO_BROWSER", Value: "off"})
+			if failStatusWrite {
+				failed := false
+				c.minioClientSet.(*miniofake.Clientset).PrependReactor("update", "tenants", func(k8stesting.Action) (bool, runtime.Object, error) {
+					if !failed {
+						failed = true
+						return true, nil, errors.New("the API server is away")
+					}
+					return false, nil, nil
+				})
+				if _, _, err := syncAt(t, c, changed, status, nil); err == nil {
+					t.Fatal("the status write did not fail")
+				}
+				// status is still that of the sync before
+			}
+			_, status, err = syncAt(t, c, changed, status, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rendered, err := kube.CoreV1().Secrets("ns").Get(ctx, configuration.RenderedSecretName(changed, status.Applied), metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			env := string(rendered.Data[configuration.RenderedConfigKey])
+			if !strings.Contains(env, "MINIO_BROWSER") {
+				t.Errorf("the Tenant's change is not applied:\n%s", env)
+			}
+			if strings.Contains(env, "unconfirmed") || status.Pending == "" {
+				t.Errorf("the Secret value that waited for confirmation is applied (pending %q):\n%s", status.Pending, env)
+			}
+		})
+	}
+}

@@ -309,6 +309,12 @@ func SourcesSecretName(tenant *miniov2.Tenant) string {
 	return tenant.Name + "-config-sources"
 }
 
+// SourcesKey is the key of a sources Secret that keeps the sources of the
+// configuration hash.
+func SourcesKey(hash string) string {
+	return "sources-" + hash + ".json"
+}
+
 // SourcesSecret returns the Secret that keeps the sources of the applied
 // configuration hash (fork note 30). A rendered Secret is named after its
 // config.env only and cannot change, so the sources it was first rendered
@@ -316,10 +322,28 @@ func SourcesSecretName(tenant *miniov2.Tenant) string {
 // optional reference to a Secret that does not exist yet, another
 // configuration Secret with the same content). This one is written with
 // every decision. It is never mounted into a pod.
-func SourcesSecret(tenant *miniov2.Tenant, hash string, sources Sources) (*corev1.Secret, error) {
+//
+// It keeps the sources of the decision (hash) and of the configuration the
+// status still names as applied (others, by hash), one key each
+// (SourcesKey): the decision is written before the status, and a status
+// write that fails must not leave the applied hash without its sources
+// (fork note 43). The decision is also under RenderedSourcesKey with its
+// hash in the annotation, the format an Operator before note 43 reads.
+func SourcesSecret(tenant *miniov2.Tenant, hash string, sources Sources, others map[string]Sources) (*corev1.Secret, error) {
 	raw, err := json.Marshal(sources)
 	if err != nil {
 		return nil, err
+	}
+	data := map[string][]byte{RenderedSourcesKey: raw, SourcesKey(hash): raw}
+	for h, other := range others {
+		if h == hash {
+			continue
+		}
+		r, err := json.Marshal(other)
+		if err != nil {
+			return nil, err
+		}
+		data[SourcesKey(h)] = r
 	}
 	return &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
@@ -333,8 +357,28 @@ func SourcesSecret(tenant *miniov2.Tenant, hash string, sources Sources) (*corev
 			OwnerReferences: tenant.OwnerRef(),
 		},
 		Type: corev1.SecretTypeOpaque,
-		Data: map[string][]byte{RenderedSourcesKey: raw},
+		Data: data,
 	}, nil
+}
+
+// SourcesFor returns the sources a sources Secret keeps for hash: under its
+// key, or in the format before note 43 (RenderedSourcesKey with hash in the
+// annotation). nil when it keeps none for hash.
+func SourcesFor(secret *corev1.Secret, hash string) (*Sources, error) {
+	raw, ok := secret.Data[SourcesKey(hash)]
+	if !ok {
+		if secret.Annotations[miniov2.RenderedConfigurationLabel] != hash {
+			return nil, nil
+		}
+		if raw, ok = secret.Data[RenderedSourcesKey]; !ok {
+			return nil, nil
+		}
+	}
+	sources := &Sources{}
+	if err := json.Unmarshal(raw, sources); err != nil {
+		return nil, fmt.Errorf("secret %s/%s, sources of %s: %w", secret.Namespace, secret.Name, hash, err)
+	}
+	return sources, nil
 }
 
 // SourcesFromSecret returns the sources a rendered configuration Secret was

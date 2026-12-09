@@ -201,7 +201,7 @@ func TestRender(t *testing.T) {
 func TestSourcesSecret(t *testing.T) {
 	tenant := renderTenant()
 	sources := Sources{Configuration: "t1-env", ConfigEnv: rootEnv, Values: map[string]*string{"opt/key": nil}}
-	secret, err := SourcesSecret(tenant, "0123456789abcdef", sources)
+	secret, err := SourcesSecret(tenant, "0123456789abcdef", sources, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,6 +221,37 @@ func TestSourcesSecret(t *testing.T) {
 	}
 	if !reflect.DeepEqual(*back, sources) {
 		t.Errorf("read back %+v, want %+v", *back, sources)
+	}
+}
+
+// The sources Secret keeps the decision's sources and those of the applied
+// hash, one key each; SourcesFor reads either, and the format before note 43.
+func TestSourcesFor(t *testing.T) {
+	tenant := renderTenant()
+	decision := Sources{Configuration: "t1-env", ConfigEnv: rootEnv, Values: map[string]*string{"opt/key": nil}}
+	v := "x"
+	applied := Sources{Configuration: "t1-env", ConfigEnv: rootEnv, Values: map[string]*string{"opt/key": &v}}
+	secret, err := SourcesSecret(tenant, "bbbbbbbbbbbbbbbb", decision, map[string]Sources{"aaaaaaaaaaaaaaaa": applied})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for hash, want := range map[string]Sources{"bbbbbbbbbbbbbbbb": decision, "aaaaaaaaaaaaaaaa": applied} {
+		got, err := SourcesFor(secret, hash)
+		if err != nil || got == nil || !reflect.DeepEqual(*got, want) {
+			t.Errorf("SourcesFor(%s) = %+v, %v; want %+v", hash, got, err, want)
+		}
+	}
+	if got, err := SourcesFor(secret, "cccccccccccccccc"); err != nil || got != nil {
+		t.Errorf("SourcesFor of a hash it does not keep = %+v, %v; want nil", got, err)
+	}
+	// written by an Operator before note 43: one entry, its hash in the annotation
+	legacy := secret.DeepCopy()
+	legacy.Data = map[string][]byte{RenderedSourcesKey: secret.Data[RenderedSourcesKey]}
+	if got, err := SourcesFor(legacy, "bbbbbbbbbbbbbbbb"); err != nil || got == nil || !reflect.DeepEqual(*got, decision) {
+		t.Errorf("SourcesFor of the old format = %+v, %v", got, err)
+	}
+	if got, _ := SourcesFor(legacy, "aaaaaaaaaaaaaaaa"); got != nil {
+		t.Errorf("the old format gave sources for another hash: %+v", got)
 	}
 }
 
