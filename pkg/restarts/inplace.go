@@ -151,6 +151,18 @@ func PatchVerified(pod *corev1.Pod, target string) (bool, string) {
 	return true, ""
 }
 
+// PatchedFor reports whether pod carries the record of an in-place patch for
+// target. A pod on the target without it was created on the target (re-created
+// after a deletion, or there before the restart), not patched.
+func PatchedFor(pod *corev1.Pod, target string) bool {
+	raw, ok := pod.Annotations[miniov2.RestartPatchedAnnotation]
+	if !ok {
+		return false
+	}
+	var record PatchRecord
+	return json.Unmarshal([]byte(raw), &record) == nil && record.Target == target
+}
+
 // ImagesRewritten reports whether a live image of the MinIO container, the
 // sidecar or the init container differs from the image of the pod's own
 // revision, from. Then something rewrites images when pods are created (a
