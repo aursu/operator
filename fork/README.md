@@ -80,5 +80,7 @@ A release `v7.1.1-aursu.<N>` is a pull request, then a tag; the tag starts
 | 33 | [MinIO's in-place update removed, with the Operator's update server](notes/33-remove-inplace-update.md) |
 | 34 | [The release workflow reads `--version` without a pipe](notes/34-version-stamp-no-pipe.md) |
 | 35 | [Lowering the pods' resources under a full quota is not refused](notes/35-restart-quota-lower-requests.md) |
+| 36 | [An optional reference made required applies at once; a clearer "not found"](notes/36-config-required-reference.md) |
 | 37 | [go.mod tidied](notes/37-go-mod-tidy.md) |
+| 38 | [A pool taken out before it was initialized; a quota refusal for a pool short of replicas](notes/38-pool-removal-and-quota-review-03.md) |
 | 40 | [One round of in-place patches: a conflict does not end it; truthful events](notes/40-inplace-round-review-03.md) |
