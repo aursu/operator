@@ -18,9 +18,11 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	miniov2 "github.com/minio/operator/pkg/apis/minio.min.io/v2"
+	miniofake "github.com/minio/operator/pkg/client/clientset/versioned/fake"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
@@ -273,5 +275,64 @@ func TestServersImageRepairsBrokenPod(t *testing.T) {
 	}
 	if got := b.updatedPods(); len(got) != 3 {
 		t.Errorf("updated %d pods, want 3", len(got))
+	}
+}
+
+// conflictStatusWrites makes the next n status writes of the tenant fail with
+// a conflict, as when the health check writes the status meanwhile; n < 0:
+// every one.
+func conflictStatusWrites(b *restartBench, n int) {
+	b.c.minioClientSet.(*miniofake.Clientset).PrependReactor("update", "tenants", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if action.GetSubresource() != "status" || n == 0 {
+			return false, nil, nil
+		}
+		n--
+		return true, nil, k8serrors.NewConflict(schema.GroupResource{Group: "minio.min.io", Resource: "tenants"}, "t1", errors.New("the object has been modified"))
+	})
+}
+
+// patchedAndRestarted brings the bench to a restart whose pods all run the
+// target: patched in place, containers restarted.
+func patchedAndRestarted(t *testing.T) (*restartBench, corev1.PodTemplateSpec) {
+	t.Helper()
+	old := inPlaceTemplate("minio:v1", "sidecar:v1")
+	want := inPlaceTemplate("minio:v2", "sidecar:v1")
+	b, _ := inPlaceBench(t, old, want, 3)
+	b.start(want)
+	b.sync(want)
+	b.observe(true)
+	drain(b.recorder)
+	return b, want
+}
+
+// The status write of Done wins over a few conflicts in a row (fork note 41).
+func TestRestartDoneSurvivesConflicts(t *testing.T) {
+	b, want := patchedAndRestarted(t)
+	conflictStatusWrites(b, 3)
+	b.sync(want)
+	if b.phase() != miniov2.RestartPhaseDone {
+		t.Errorf("phase %q after three conflicts, want Done", b.phase())
+	}
+	if events := drain(b.recorder); !hasEvent(events, "RestartDone") {
+		t.Errorf("no RestartDone: %v", events)
+	}
+}
+
+// RestartDone goes out only once the status says Done: a write that fails is
+// retried by the next sync, which would emit it a second time.
+func TestRestartDoneNotEmittedWhenWriteFails(t *testing.T) {
+	b, want := patchedAndRestarted(t)
+	conflictStatusWrites(b, -1)
+	live, err := b.kube.AppsV1().StatefulSets("ns").Get(context.Background(), benchSS, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := live.DeepCopy()
+	expected.Spec.Template = want
+	if _, err := b.c.syncRestarts(context.Background(), b.tenant, []restartPool{{pool: &miniov2.Pool{Name: "pool-0"}, expected: expected, live: live}}, nil, false); err == nil {
+		t.Fatal("no error although every status write failed")
+	}
+	if events := drain(b.recorder); hasEvent(events, "RestartDone") {
+		t.Errorf("RestartDone emitted although the status was not written: %v", events)
 	}
 }
