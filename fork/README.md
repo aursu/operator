@@ -86,4 +86,5 @@ A release `v7.1.1-aursu.<N>` is a pull request, then a tag; the tag starts
 | 39 | [The gates of a restart: no template write past a blocker, no stale revision, drives after a fallback](notes/39-restart-gates-review-03.md) |
 | 40 | [One round of in-place patches: a conflict does not end it; truthful events](notes/40-inplace-round-review-03.md) |
 | 41 | [The restart status is written before its event, and survives conflicts](notes/41-restart-status-write.md) |
+| 42 | [Pre-pull pods go when the pre-pull ends; each node's pool; the opt-out clears the restart](notes/42-prepull-cleanup.md) |
 | 44 | [Fewer API calls per sync: the Secret cache, no unused reads, no dry run for nothing](notes/44-api-savings-a.md) |
