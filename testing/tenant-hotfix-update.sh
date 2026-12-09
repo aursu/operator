@@ -126,18 +126,18 @@ function install_tenant_with_image() {
 # its InPlaceUpdateSkipped event belong to the RollingUpdate path
 # (v1.min.io/restarts: statefulset), checked by operator-restarts.sh.
 function check_restart_servers() {
-  echo "Checking that the Operator restarted every server at once"
+  echo "Checking that the Operator patched the new image into every server at once (fork note 32)"
   local waited=0
-  until kubectl -n $namespace get events --field-selector reason=RestartServers -o name | grep -q .; do
+  until kubectl -n $namespace get events --field-selector reason=RestartImagesPatched -o name | grep -q .; do
     if [ "$waited" -ge 120 ]; then
-      echo "No RestartServers event on the tenant after ${waited}s"
+      echo "No RestartImagesPatched event on the tenant after ${waited}s"
       kubectl -n $namespace get events --sort-by=.lastTimestamp | tail -n 30
       try false
     fi
     sleep 5
     waited=$((waited + 5))
   done
-  echo "Event RestartServers found"
+  echo "Event RestartImagesPatched found"
 }
 
 function main() {
