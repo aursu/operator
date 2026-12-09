@@ -120,7 +120,13 @@ func CollectSources(tenant *miniov2.Tenant, getSecret SecretGetter) (Sources, er
 // change of a Secret is not confirmed: what applied already used is held,
 // what it did not use comes from fresh. A new reference in the Tenant, or
 // another configuration Secret, is a change of the Tenant and is not held.
-func Hold(applied *Sources, fresh Sources) Sources {
+//
+// required are the Secret keys the Tenant's env now refers to without
+// optional (requiredReferences). A key applied had no value for, and that is
+// required now, is not held either: an optional reference made required is a
+// change of the Tenant, and its held absence could only fail the render with
+// a "not found" for a key that may well exist by now.
+func Hold(applied *Sources, fresh Sources, required map[string]bool) Sources {
 	held := Sources{Configuration: fresh.Configuration, ConfigEnv: fresh.ConfigEnv, ConfigurationMissing: fresh.ConfigurationMissing}
 	if applied != nil && applied.Configuration == fresh.Configuration {
 		held.ConfigEnv = applied.ConfigEnv
@@ -131,7 +137,7 @@ func Hold(applied *Sources, fresh Sources) Sources {
 	}
 	for key, value := range fresh.Values {
 		if applied != nil {
-			if old, ok := applied.Values[key]; ok {
+			if old, ok := applied.Values[key]; ok && (old != nil || !required[key]) {
 				value = old
 			}
 		}
@@ -141,7 +147,9 @@ func Hold(applied *Sources, fresh Sources) Sources {
 }
 
 // getter serves the Secrets of the sources to ResolveEnvVars: a Secret with
-// the keys that exist, NotFound for one with none.
+// the keys that exist, NotFound for one with none. The sources keep only the
+// keys spec.env refers to, so "none" also covers a Secret that exists without
+// any of them; the error says so instead of a bare "not found".
 func (s Sources) getter() SecretGetter {
 	return func(name string) (*corev1.Secret, error) {
 		data := map[string][]byte{}
@@ -152,7 +160,9 @@ func (s Sources) getter() SecretGetter {
 			}
 		}
 		if len(data) == 0 {
-			return nil, apierrors.NewNotFound(schema.GroupResource{Resource: "secrets"}, name)
+			err := apierrors.NewNotFound(schema.GroupResource{Resource: "secrets"}, name)
+			err.ErrStatus.Message = fmt.Sprintf("secret %q does not exist or has none of the keys spec.env refers to", name)
+			return nil, err
 		}
 		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name}, Data: data}, nil
 	}
@@ -230,7 +240,7 @@ func Decide(tenant *miniov2.Tenant, applied *Sources, fresh Sources, confirmed s
 	if candidateErr == nil && confirmed != "" && confirmed == candidate.Hash {
 		return Decision{Rendered: candidate, Sources: fresh}, nil
 	}
-	held := Hold(applied, fresh)
+	held := Hold(applied, fresh, requiredReferences(tenant))
 	current, err := Render(tenant, held)
 	if err != nil {
 		return Decision{}, err
@@ -242,6 +252,22 @@ func Decide(tenant *miniov2.Tenant, applied *Sources, fresh Sources, confirmed s
 		return Decision{Rendered: candidate, Sources: fresh}, nil
 	}
 	return Decision{Rendered: current, Sources: held, Pending: candidate.Hash}, nil
+}
+
+// requiredReferences returns the Secret keys the Tenant's env refers to
+// through valueFrom without optional, by sourceKey.
+func requiredReferences(tenant *miniov2.Tenant) map[string]bool {
+	required := map[string]bool{}
+	for _, e := range tenant.GetEnvVars() {
+		if e.ValueFrom == nil || e.ValueFrom.SecretKeyRef == nil {
+			continue
+		}
+		ref := e.ValueFrom.SecretKeyRef
+		if ref.Optional == nil || !*ref.Optional {
+			required[sourceKey(ref.Name, ref.Key)] = true
+		}
+	}
+	return required
 }
 
 // RenderedSecretName is the name of the Secret that carries a rendered
