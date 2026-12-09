@@ -289,7 +289,9 @@ outdated starts that roll.
    copying it, sidecar rewrite removed, admin credentials from the running
    revision, the Secret watch, confirmation of Secret changes.
 4. In-place image patch for **Servers** (image only) and **Sidecar**;
-   `updateServer` removed.
+   `updateServer` removed. In-place patch done in notes
+   [31](31-in-place-patch-building-blocks.md) and
+   [32](32-in-place-image-patch.md).
 5. aursu/minio `--check-config`, and the check pod.
 
 2 and 3 go into one release. With 3 alone, a configuration change would

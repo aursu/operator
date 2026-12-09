@@ -483,3 +483,17 @@ From `.7` to `.8` ([notes 25](notes/25-operator-restarts-by-class.md),
 - removing a pool after its decommission needs no manual step: the remaining
   servers restart without it, then its StatefulSet is deleted ([install.md](install.md),
   "Removing a pool").
+
+From `.8` to `.9` ([note 32](notes/32-in-place-image-patch.md)):
+
+- the sidecar image moves to the `.9` tag. `.9` patches it into the running pods
+  itself, one pod at a time: **no MinIO server restarts**. Each pod is out of the
+  Service while its sidecar restarts (its readiness is the sidecar's). The init
+  container's image is patched too and does not run again;
+- the new sidecar image is pulled first on every node with a pod of the tenant
+  (one short-lived pod per node, as for a MinIO image);
+- a later change of `spec.image` patches the `minio` container of every pod at
+  once instead of deleting the pods;
+- a tenant whose pod images a mutating webhook rewrites, or whose pod updates a
+  policy refuses, gets its pods deleted instead, as in `.8` (event
+  `RestartPatchFallback`).

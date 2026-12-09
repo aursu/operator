@@ -52,8 +52,12 @@ import (
 
 const (
 	// StatusRestartingPods is the tenant state while the Operator brings the
-	// pods to a new template.
+	// pods to a new template that restarts MinIO.
 	StatusRestartingPods = "Restarting MinIO Pods"
+	// StatusUpdatingPods is the tenant state while the Operator brings the
+	// pods to a new template without restarting MinIO: pod metadata, or the
+	// sidecar image patched in place.
+	StatusUpdatingPods = "Updating MinIO Pods"
 
 	// prePullLabel marks the short-lived pods that pull a new image on a
 	// node before the restart; its value is the tenant name. They carry no
@@ -90,6 +94,9 @@ type restartView struct {
 	written bool
 	states  []restarts.PodState
 	class   restarts.Class
+	// updateMatches: the pool's update revision records the desired
+	// template, so a pod may be labeled with it without being re-created.
+	updateMatches map[string]bool
 }
 
 // syncRestarts brings the pods of a tenant whose restarts the Operator owns to
@@ -127,6 +134,16 @@ func (c *Controller) syncRestarts(ctx context.Context, tenant *miniov2.Tenant, p
 		if !podsReady(view, pools) {
 			// nothing to restart; Done once every pod is back
 			return 0, nil
+		}
+		if ok, why := patchesVerified(view); !ok {
+			// every pod carries the target's revision, but the kubelet has
+			// not restarted every patched container yet
+			if !sameTarget || status.Message != why {
+				if _, err := c.setRestartStatus(ctx, tenant, view, miniov2.RestartPhaseApplying, nil, why); err != nil {
+					return 0, err
+				}
+			}
+			return restartProgressRequeue, nil
 		}
 		if !sameTarget || status.Phase != miniov2.RestartPhaseDone {
 			if sameTarget && status.Phase == miniov2.RestartPhaseApplying {
@@ -236,16 +253,16 @@ func (c *Controller) syncRestarts(ctx context.Context, tenant *miniov2.Tenant, p
 		if len(blockers) > 0 {
 			return c.restartBlocked(ctx, tenant, view, blockers)
 		}
-		pods := outdated(view.states)
-		for _, s := range pods {
-			if err := c.deleteRestartPod(ctx, key, s.Pod); err != nil {
-				return 0, err
-			}
+		// A new image also repairs a pod that crashes on the old one or
+		// cannot pull it: patched in place like the others.
+		wait, err := c.restartAllServers(ctx, tenant, key, view, fmt.Sprintf(", %d of them unable to start", len(broken)))
+		if k8serrors.IsConflict(err) {
+			return time.Second, nil
 		}
-		c.recorder.Event(tenant, corev1.EventTypeNormal, "RestartServers",
-			fmt.Sprintf("Every outdated pod deleted at once, %d of them unable to start (class %s, target %s)",
-				len(broken), view.class, view.target))
-		if _, err := c.setRestartStatus(ctx, tenant, view, miniov2.RestartPhaseApplying, nil, ""); err != nil {
+		if err != nil {
+			return 0, err
+		}
+		if _, err := c.setRestartStatus(ctx, tenant, view, miniov2.RestartPhaseApplying, nil, wait); err != nil {
 			return 0, err
 		}
 		return restartProgressRequeue, nil
@@ -276,7 +293,11 @@ func (c *Controller) syncRestarts(ctx context.Context, tenant *miniov2.Tenant, p
 			return c.restartBlocked(ctx, tenant, view, blockers)
 		}
 	}
-	t, err := c.updateTenantStatus(ctx, tenant, StatusRestartingPods, tenant.Status.AvailableReplicas)
+	state := StatusRestartingPods
+	if view.class <= restarts.ClassSidecar {
+		state = StatusUpdatingPods
+	}
+	t, err := c.updateTenantStatus(ctx, tenant, state, tenant.Status.AvailableReplicas)
 	if err != nil {
 		return 0, err
 	}
@@ -287,15 +308,34 @@ func (c *Controller) syncRestarts(ctx context.Context, tenant *miniov2.Tenant, p
 	switch {
 	case view.class >= restarts.ClassServersImage:
 		// Something MinIO compares between servers at start-up: every server
-		// at once (until the in-place image patch, also for an image only).
-		for _, s := range outdated(view.states) {
-			if err := c.deleteRestartPod(ctx, key, s.Pod); err != nil {
+		// at once, an image only by a patch in place.
+		message, err = c.restartAllServers(ctx, tenant, key, view, "")
+		if k8serrors.IsConflict(err) {
+			return time.Second, nil
+		}
+		if err != nil {
+			return 0, err
+		}
+	case view.class == restarts.ClassSidecar:
+		// MinIO keeps running; the pod is out of the Service while its
+		// sidecar restarts (the pod's readiness is the sidecar's), so one
+		// pod at a time.
+		var next *restarts.PodState
+		next, message = nextSidecarPod(view, pools)
+		if next != nil {
+			patched, err := c.patchOrDelete(ctx, tenant, key, view, *next)
+			if k8serrors.IsConflict(err) {
+				return time.Second, nil
+			}
+			if err != nil {
 				return 0, err
 			}
+			if patched {
+				c.recorder.Event(tenant, corev1.EventTypeNormal, "RestartSidecarPatched",
+					fmt.Sprintf("Pod %s brought to the target %s in place: the sidecar restarts, MinIO keeps running", next.Pod.Name, view.target))
+			}
 		}
-		c.recorder.Event(tenant, corev1.EventTypeNormal, "RestartServers",
-			fmt.Sprintf("Every outdated pod deleted at once (class %s, target %s)", view.class, view.target))
-	case view.class >= restarts.ClassSidecar:
+	case view.class == restarts.ClassTemplate:
 		// One pod at a time; the first one is the canary.
 		var next *corev1.Pod
 		next, message = c.nextTemplatePod(ctx, tenant, view, pools, tenantConfiguration)
@@ -325,6 +365,8 @@ func (c *Controller) restartView(ctx context.Context, pools []restartPool) (*res
 		desired:   map[string]*appsv1.StatefulSet{},
 		live:      map[string]*appsv1.StatefulSet{},
 		written:   true,
+
+		updateMatches: map[string]bool{},
 	}
 	templates := map[string]*corev1.PodTemplateSpec{}
 	for _, p := range pools {
@@ -356,6 +398,10 @@ func (c *Controller) restartView(ctx context.Context, pools []restartPool) (*res
 		revisions, err := c.poolRevisions(ctx, p.live)
 		if err != nil {
 			return nil, err
+		}
+		if update := revisions[p.live.Status.UpdateRevision]; update != nil {
+			// a revision that does not parse matches nothing
+			view.updateMatches[p.live.Name], _ = restarts.RevisionMatches(update, templates[p.live.Name])
 		}
 		states, err := restarts.ClassifyPool(pods, revisions, templates[p.live.Name], restarts.DefaultLimits, time.Now())
 		if err != nil {
@@ -498,7 +544,8 @@ func (c *Controller) setRestartStatus(ctx context.Context, tenant *miniov2.Tenan
 		Message:   message,
 	}
 	for _, s := range view.states {
-		if s.Class == restarts.ClassNone {
+		// a pod patched in place counts once its new containers run
+		if ok, _ := restarts.PatchVerified(s.Pod, view.target); s.Class == restarts.ClassNone && ok {
 			rs.PodsUpdated++
 		}
 	}
@@ -647,6 +694,12 @@ func minioPrePull(image string) prePullImage {
 	return prePullImage{container: miniov2.MinIOServerName, image: image, command: []string{"minio"}, args: []string{"--version"}}
 }
 
+// sidecarPrePull pulls the Operator's sidecar image (it also runs the init
+// container); its entrypoint prints the version and exits.
+func sidecarPrePull(image string) prePullImage {
+	return prePullImage{container: "sidecar", image: image, args: []string{"--version"}}
+}
+
 // prePullNames lists the images, for the status and the events.
 func prePullNames(images []prePullImage) string {
 	names := make([]string, 0, len(images))
@@ -657,49 +710,63 @@ func prePullNames(images []prePullImage) string {
 }
 
 // prePullNeeded returns the new images and the nodes they must be pulled on
-// before the restart: the new MinIO image, on the nodes of the outdated pods
-// whose revision runs another image. None when the pull policy is Never.
+// before the restart: the new MinIO image and the new sidecar image, each on
+// the nodes of the outdated pods whose revision runs another one. The kubelet
+// stops a container whose image changed before it pulls the new one. An
+// image whose pull policy is Never is not pulled.
 func prePullNeeded(view *restartView) ([]prePullImage, []string) {
-	var image string
-	var policy corev1.PullPolicy
-	for _, name := range sortedNames(view.desired) {
-		for _, ctr := range view.desired[name].Spec.Template.Spec.Containers {
-			if ctr.Name == miniov2.MinIOServerName {
-				image, policy = ctr.Image, ctr.ImagePullPolicy
-			}
-		}
-		break
-	}
-	if image == "" || policy == corev1.PullNever {
+	names := sortedNames(view.desired)
+	if len(names) == 0 {
 		return nil, nil
 	}
+	desired := &view.desired[names[0]].Spec.Template
+	var images []prePullImage
 	nodes := map[string]bool{}
-	for _, s := range view.states {
-		if s.Class == restarts.ClassNone || s.Pod.Spec.NodeName == "" {
+	for _, want := range []struct {
+		container string
+		pull      func(string) prePullImage
+	}{
+		{miniov2.MinIOServerName, minioPrePull},
+		{"sidecar", sidecarPrePull},
+	} {
+		ctr := templateContainer(desired, want.container)
+		if ctr == nil || ctr.Image == "" || ctr.ImagePullPolicy == corev1.PullNever {
 			continue
 		}
-		if minioImage(s.Template) != image {
-			nodes[s.Pod.Spec.NodeName] = true
+		needed := false
+		for _, s := range view.states {
+			if s.Class == restarts.ClassNone || s.Pod.Spec.NodeName == "" {
+				continue
+			}
+			if have := templateContainer(s.Template, want.container); have == nil || have.Image != ctr.Image {
+				nodes[s.Pod.Spec.NodeName] = true
+				needed = true
+			}
+		}
+		if needed {
+			images = append(images, want.pull(ctr.Image))
 		}
 	}
-	names := make([]string, 0, len(nodes))
+	list := make([]string, 0, len(nodes))
 	for node := range nodes {
-		names = append(names, node)
+		list = append(list, node)
 	}
-	sort.Strings(names)
-	return []prePullImage{minioPrePull(image)}, names
+	sort.Strings(list)
+	return images, list
 }
 
-func minioImage(template *corev1.PodTemplateSpec) string {
+// templateContainer returns the container name of template, nil when the
+// template or the container is missing.
+func templateContainer(template *corev1.PodTemplateSpec, name string) *corev1.Container {
 	if template == nil {
-		return ""
+		return nil
 	}
-	for _, ctr := range template.Spec.Containers {
-		if ctr.Name == miniov2.MinIOServerName {
-			return ctr.Image
+	for i := range template.Spec.Containers {
+		if template.Spec.Containers[i].Name == name {
+			return &template.Spec.Containers[i]
 		}
 	}
-	return ""
+	return nil
 }
 
 // prePullPod is a pod that pulls images on node and exits: one container per
@@ -1138,6 +1205,149 @@ func statefulSetOf(view *restartView, pod *corev1.Pod) *appsv1.StatefulSet {
 		}
 	}
 	return nil
+}
+
+// errPatchRefused wraps why a pod cannot be patched in place; the pod is
+// deleted instead.
+type errPatchRefused struct{ reason string }
+
+func (e *errPatchRefused) Error() string { return e.reason }
+
+// patchInPlace brings an outdated pod to the target by one Update of its
+// images, metadata and revision label (restarts.InPlacePod). The pod as the
+// informer saw it carries its resourceVersion: a pod changed since is a
+// conflict, patched in the next sync. A pod that cannot be patched gives an
+// *errPatchRefused.
+func (c *Controller) patchInPlace(ctx context.Context, view *restartView, s restarts.PodState) error {
+	ss := statefulSetOf(view, s.Pod)
+	switch {
+	case ss == nil:
+		return &errPatchRefused{"it has no pool StatefulSet"}
+	case s.Template == nil:
+		return &errPatchRefused{"its revision is unknown"}
+	case restarts.ImagesRewritten(s.Pod, s.Template):
+		// a mutating webhook rewrites images on create: a patched image
+		// would not be the one it makes
+		return &errPatchRefused{"its images differ from its revision's (rewritten when it was created)"}
+	case !view.updateMatches[ss.Name]:
+		// checked by updateRevisionsReady before: a pod deleted now would
+		// come back on the old revision
+		return fmt.Errorf("the update revision %s of %s does not record the target", ss.Status.UpdateRevision, ss.Name)
+	}
+	pod, err := restarts.InPlacePod(s.Pod, s.Template, &view.desired[ss.Name].Spec.Template, ss.Status.UpdateRevision, view.target)
+	if err != nil {
+		return &errPatchRefused{err.Error()}
+	}
+	_, err = c.kubeClientSet.CoreV1().Pods(pod.Namespace).Update(ctx, pod, metav1.UpdateOptions{})
+	switch {
+	case err == nil, k8serrors.IsNotFound(err):
+		return nil
+	case k8serrors.IsForbidden(err), k8serrors.IsInvalid(err):
+		// a webhook or a policy refuses the update of a pod
+		return &errPatchRefused{fmt.Sprintf("the update was refused: %v", err)}
+	case k8serrors.IsConflict(err):
+		return err
+	}
+	return fmt.Errorf("patching pod %s/%s in place: %w", s.Pod.Namespace, s.Pod.Name, err)
+}
+
+// patchOrDelete patches an outdated pod in place, or deletes it when it
+// cannot be patched; patched says which.
+func (c *Controller) patchOrDelete(ctx context.Context, tenant *miniov2.Tenant, key string, view *restartView, s restarts.PodState) (bool, error) {
+	err := c.patchInPlace(ctx, view, s)
+	var refused *errPatchRefused
+	if !errors.As(err, &refused) {
+		return err == nil, err
+	}
+	if err := c.deleteRestartPod(ctx, key, s.Pod); err != nil {
+		return false, err
+	}
+	c.recorder.Event(tenant, corev1.EventTypeWarning, "RestartPatchFallback",
+		fmt.Sprintf("Pod %s deleted instead of patched in place for the target %s: %s", s.Pod.Name, view.target, refused.reason))
+	return false, nil
+}
+
+// updateRevisionsReady returns "" when the update revision of every pool
+// with an outdated pod records the target, so that a pod may be labeled
+// with it; otherwise why the patch waits.
+func updateRevisionsReady(view *restartView) string {
+	for _, s := range outdated(view.states) {
+		if ss := statefulSetOf(view, s.Pod); ss != nil && !view.updateMatches[ss.Name] {
+			return fmt.Sprintf("waiting for the update revision of %s to record the target (now %q)", ss.Name, ss.Status.UpdateRevision)
+		}
+	}
+	return ""
+}
+
+// restartAllServers brings every outdated pod to the target at once: for a
+// change of the class ServersImage by a patch in place (only the patched
+// containers restart), for the class Servers by deleting the pods. A
+// non-empty wait says why nothing was done yet.
+func (c *Controller) restartAllServers(ctx context.Context, tenant *miniov2.Tenant, key string, view *restartView, detail string) (string, error) {
+	pods := outdated(view.states)
+	if view.class != restarts.ClassServersImage {
+		for _, s := range pods {
+			if err := c.deleteRestartPod(ctx, key, s.Pod); err != nil {
+				return "", err
+			}
+		}
+		c.recorder.Event(tenant, corev1.EventTypeNormal, "RestartServers",
+			fmt.Sprintf("Every outdated pod deleted at once%s (class %s, target %s)", detail, view.class, view.target))
+		return "", nil
+	}
+	if wait := updateRevisionsReady(view); wait != "" {
+		return wait, nil
+	}
+	patched := 0
+	for _, s := range pods {
+		ok, err := c.patchOrDelete(ctx, tenant, key, view, s)
+		if err != nil {
+			return "", err
+		}
+		if ok {
+			patched++
+		}
+	}
+	c.recorder.Event(tenant, corev1.EventTypeNormal, "RestartImagesPatched",
+		fmt.Sprintf("%d of %d outdated pods patched in place at once%s (class %s, target %s)", patched, len(pods), detail, view.class, view.target))
+	return "", nil
+}
+
+// nextSidecarPod returns the next pod to patch for a change of the class
+// Sidecar, or nil and why it waits: the previous patch has taken effect and
+// every pod is Ready, so at most one pod is out of the Service at a time.
+func nextSidecarPod(view *restartView, pools []restartPool) (*restarts.PodState, string) {
+	pending := outdated(view.states)
+	if len(pending) == 0 {
+		return nil, ""
+	}
+	for _, s := range view.states {
+		if s.Class == restarts.ClassNone && s.Unstartable {
+			return nil, fmt.Sprintf("pod %s does not start on the new template: %s", s.Pod.Name, s.Reason)
+		}
+	}
+	if ok, why := patchesVerified(view); !ok {
+		return nil, "waiting: " + why
+	}
+	if !podsReady(view, pools) {
+		return nil, "waiting for every pod to be Ready"
+	}
+	if wait := updateRevisionsReady(view); wait != "" {
+		return nil, wait
+	}
+	return &pending[0], ""
+}
+
+// patchesVerified reports whether every pod patched in place for the target
+// runs its new containers (restarts.PatchVerified), and names the first one
+// that does not.
+func patchesVerified(view *restartView) (bool, string) {
+	for _, s := range view.states {
+		if ok, why := restarts.PatchVerified(s.Pod, view.target); !ok {
+			return false, why
+		}
+	}
+	return true, ""
 }
 
 func sortedNames(m map[string]*appsv1.StatefulSet) []string {

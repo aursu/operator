@@ -140,16 +140,34 @@ func TestPrePullNeeded(t *testing.T) {
 			{Pod: readyPod("p6", "node-e"), Template: nil, Class: restarts.ClassServers},
 		},
 	}
+	// p6's revision is unknown: it is re-created, and needs both images
 	images, nodes := prePullNeeded(view)
-	if !reflect.DeepEqual(images, []prePullImage{minioPrePull("minio:v2")}) || !reflect.DeepEqual(nodes, []string{"node-a", "node-b", "node-e"}) {
+	if !reflect.DeepEqual(images, []prePullImage{minioPrePull("minio:v2"), sidecarPrePull("sidecar:v1")}) ||
+		!reflect.DeepEqual(nodes, []string{"node-a", "node-b", "node-e"}) {
 		t.Errorf("prePullNeeded() = %v %v", images, nodes)
 	}
 
 	never := restartSS("t1-pool-0", "minio:v2")
 	never.Spec.Template.Spec.Containers[0].ImagePullPolicy = corev1.PullNever
+	never.Spec.Template.Spec.Containers[1].ImagePullPolicy = corev1.PullNever
 	view.desired["t1-pool-0"] = never
 	if _, nodes := prePullNeeded(view); len(nodes) != 0 {
 		t.Errorf("pull policy Never: nodes %v", nodes)
+	}
+
+	// an Operator upgrade: only the sidecar image changes
+	upgraded := restartSS("t1-pool-0", "minio:v1")
+	upgraded.Spec.Template.Spec.Containers[1].Image = "sidecar:v2"
+	view = &restartView{
+		desired: map[string]*appsv1.StatefulSet{"t1-pool-0": upgraded},
+		states: []restarts.PodState{
+			{Pod: readyPod("p0", "node-a"), Template: &oldTemplate, Class: restarts.ClassSidecar},
+			{Pod: readyPod("p1", "node-b"), Template: &upgraded.Spec.Template, Class: restarts.ClassNone},
+		},
+	}
+	images, nodes = prePullNeeded(view)
+	if !reflect.DeepEqual(images, []prePullImage{sidecarPrePull("sidecar:v2")}) || !reflect.DeepEqual(nodes, []string{"node-a"}) {
+		t.Errorf("sidecar only: prePullNeeded() = %v %v", images, nodes)
 	}
 }
 
