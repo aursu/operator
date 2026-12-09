@@ -29,8 +29,9 @@
 #   - a pool removed after its decommission: the remaining servers restart
 #     once, together, without it, and only then is its StatefulSet deleted
 #     (fork note 30);
-#   - v1.min.io/restarts: statefulset goes back to RollingUpdate, where an
-#     image change still tries MinIO's in-place update first (fork note 23).
+#   - v1.min.io/restarts: statefulset goes back to RollingUpdate, where the
+#     StatefulSet rolls an image change (MinIO's in-place update is gone,
+#     fork note 33).
 # This script requires: kubectl, kind, jq.
 
 SCRIPT_DIR=$(dirname "$0")
@@ -389,17 +390,9 @@ function main() {
     die "a StatefulSet still carries v1.min.io/restart-target"
   fi
 
-  echo "* RollingUpdate path: an image change tries MinIO's in-place update first"
+  echo "* RollingUpdate path: the StatefulSet rolls an image change"
   try kubectl -n "$namespace" patch tenant "$tenant" --type=merge \
     -p "{\"spec\":{\"image\":\"${TEST_MINIO_REPOSITORY}:${TEST_MINIO_TAG}\"}}"
-  for _ in $(seq 1 60); do
-    if kubectl -n "$namespace" get events --field-selector reason=InPlaceUpdateSkipped -o name | grep -q .; then
-      break
-    fi
-    sleep 2
-  done
-  kubectl -n "$namespace" get events --field-selector reason=InPlaceUpdateSkipped -o name | grep -q . ||
-    die "no InPlaceUpdateSkipped event on the RollingUpdate path"
   wait_pods_image "${TEST_MINIO_REPOSITORY}:${TEST_MINIO_TAG}" 4
   check_tenant_status "$namespace" "$tenant"
 

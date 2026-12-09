@@ -31,8 +31,8 @@ tenant="myminio"
 tenant_selector="v1.min.io/tenant=${tenant}"
 
 # The test image by digest: another image reference for the same binary, so
-# the Operator takes the path of an image change (an in-place update attempt,
-# then the pod template) without servers of two versions waiting for each
+# the Operator takes the path of an image change (the image patched into the
+# running pods, fork note 32) without servers of two versions waiting for each
 # other. Update it with TEST_MINIO_TAG.
 same_image_tag="RELEASE.2026-12-01T11-12-05Z.aursu.7"
 same_image="${TEST_MINIO_REPOSITORY}@sha256:06a781cf6efea80d19074e37e20493c199d7336472a64a422dcd23b46c51ca2a"
