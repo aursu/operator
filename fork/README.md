@@ -86,3 +86,4 @@ A release `v7.1.1-aursu.<N>` is a pull request, then a tag; the tag starts
 | 39 | [The gates of a restart: no template write past a blocker, no stale revision, drives after a fallback](notes/39-restart-gates-review-03.md) |
 | 40 | [One round of in-place patches: a conflict does not end it; truthful events](notes/40-inplace-round-review-03.md) |
 | 41 | [The restart status is written before its event, and survives conflicts](notes/41-restart-status-write.md) |
+| 45 | [The ControllerRevisions from a cache, the dry run reused while nothing changed](notes/45-api-savings-b.md) |
