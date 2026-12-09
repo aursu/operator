@@ -486,6 +486,70 @@ func TestValidateRestartQuota(t *testing.T) {
 	}
 }
 
+// A quota refusal for a pool short of replicas stands: the restart needs
+// room for its missing pods (fork note 38). Here a pool added to a tenant has
+// none, then one of its two pods.
+func TestValidateRestartQuotaPoolShortOfReplicas(t *testing.T) {
+	pool0 := restartSS("t1-pool-0", "minio:v1")
+	pool0.UID = "uid-ss-0"
+	pool1 := restartSS("t1-pool-1", "minio:v1")
+	pool1.UID = "uid-ss-1"
+	old := restartTemplate("minio:v1")
+	desired0 := pool0.DeepCopy()
+	desired0.Spec.Template.Spec.Containers[0].Env = []corev1.EnvVar{{Name: "MINIO_CONFIG_ENV_FILE", Value: "/tmp/with-pool-1"}}
+	pod := func(name string, ss *appsv1.StatefulSet) *corev1.Pod {
+		p := readyPod(name, "node-a")
+		p.Namespace = "ns"
+		p.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(ss, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}
+		return p
+	}
+	client := fake.NewSimpleClientset()
+	client.PrependReactor("create", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if action.(k8stesting.CreateActionImpl).GetObject().(*corev1.Pod).Name == "t1-pool-1-restart-check" {
+			return true, nil, quotaError()
+		}
+		return true, action.(k8stesting.CreateActionImpl).GetObject(), nil
+	})
+	view := &restartView{
+		desired: map[string]*appsv1.StatefulSet{pool0.Name: desired0, pool1.Name: pool1},
+		live:    map[string]*appsv1.StatefulSet{pool0.Name: pool0, pool1.Name: pool1},
+		states: []restarts.PodState{
+			{Pod: pod("t1-pool-0-0", pool0), Class: restarts.ClassServers, Template: &old},
+			{Pod: pod("t1-pool-0-1", pool0), Class: restarts.ClassServers, Template: &old},
+		},
+	}
+	c := &Controller{kubeClientSet: client}
+	if err := c.validateRestart(context.Background(), view); err == nil {
+		t.Error("the new pool has none of its 2 pods and the quota refuses one: the validation passed")
+	}
+	view.states = append(view.states, restarts.PodState{Pod: pod("t1-pool-1-0", pool1), Class: restarts.ClassNone, Template: &pool1.Spec.Template})
+	if err := c.validateRestart(context.Background(), view); err == nil {
+		t.Error("the new pool has 1 of its 2 pods and the quota refuses one: the validation passed")
+	}
+	view.states = append(view.states, restarts.PodState{Pod: pod("t1-pool-1-1", pool1), Class: restarts.ClassNone, Template: &pool1.Spec.Template})
+	if err := c.validateRestart(context.Background(), view); err != nil {
+		t.Errorf("the new pool has all its pods, nothing grows: %v", err)
+	}
+}
+
+// An init container turned into a native sidecar (restartPolicy Always)
+// counts on top of the containers: not within, with the same requests.
+func TestResourcesWithinInitRestartPolicy(t *testing.T) {
+	always := corev1.ContainerRestartPolicyAlways
+	requests := corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}}
+	have := restartTemplate("minio:v1")
+	have.Spec.Containers[0].Resources = requests
+	have.Spec.InitContainers = []corev1.Container{{Name: "warm-up", Image: "busybox", Resources: requests}}
+	want := *have.DeepCopy()
+	if !resourcesWithin(&want, &have) {
+		t.Error("the same template is not within")
+	}
+	want.Spec.InitContainers[0].RestartPolicy = &always
+	if resourcesWithin(&want, &have) {
+		t.Error("an init container turned into a native sidecar is within")
+	}
+}
+
 // prePullTestPod is a pre-pull pod with one container per state; a zero
 // state is a container the kubelet has not reported yet.
 func prePullTestPod(node string, age time.Duration, phase corev1.PodPhase, reason string, states ...corev1.ContainerState) corev1.Pod {
