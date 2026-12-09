@@ -484,7 +484,8 @@ From `.7` to `.8` ([notes 25](notes/25-operator-restarts-by-class.md),
   servers restart without it, then its StatefulSet is deleted ([install.md](install.md),
   "Removing a pool").
 
-From `.8` to `.9` ([note 32](notes/32-in-place-image-patch.md)):
+From `.8` to `.9` ([notes 32](notes/32-in-place-image-patch.md),
+[33](notes/33-remove-inplace-update.md)):
 
 - the sidecar image moves to the `.9` tag. `.9` patches it into the running pods
   itself, one pod at a time: **no MinIO server restarts**. Each pod is out of the
@@ -496,4 +497,14 @@ From `.8` to `.9` ([note 32](notes/32-in-place-image-patch.md)):
   once instead of deleting the pods;
 - a tenant whose pod images a mutating webhook rewrites, or whose pod updates a
   policy refuses, gets its pods deleted instead, as in `.8` (event
-  `RestartPatchFallback`).
+  `RestartPatchFallback`);
+- the opt-out (`v1.min.io/restarts: statefulset`) no longer gets MinIO's
+  in-place update before the StatefulSet rolls a new image: the admin call
+  `mc admin update` makes, sent by the Operator with artifacts it served on port
+  4221. The fork's images never carried those artifacts, so for them nothing
+  changes. A signed upstream image under the opt-out now rolls one pod at a time
+  like any other image: the window of the rule above;
+- the Operator no longer listens on port 4221, and the Service `operator` that
+  led to it is gone from the chart and from `resources/`. `helm upgrade` deletes
+  it; with Kustomize, delete it by hand:
+  `kubectl -n minio-operator delete service operator`.

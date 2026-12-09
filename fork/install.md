@@ -220,10 +220,9 @@ configuration of its revision either way.
 **`v1.min.io/restarts: statefulset`** on the Tenant keeps the StatefulSet's
 `RollingUpdate` instead: the StatefulSet replaces the pods one at a time for any
 template change, including an image or a configuration change, with the window of
-the rule above. An image change there goes through MinIO's in-place update when
-the image carries its update artifacts ([note
-23](notes/23-skip-inplace-without-signature.md)); the fork's images do not. A
-change of a Secret still waits for confirmation.
+the rule above. The Operator no longer tries MinIO's in-place update first, for
+any image ([note 33](notes/33-remove-inplace-update.md)). A change of a Secret
+still waits for confirmation.
 
 **Status.** During a restart the tenant's health is not green: yellow while a pod
 is not running, red when the cluster check fails, `currentState` `Waiting for Tenant
