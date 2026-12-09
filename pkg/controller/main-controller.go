@@ -193,6 +193,11 @@ type Controller struct {
 	// restartExpectations remember the pods deleted for a restart until the
 	// pod informer has seen them go (fork note 22)
 	restartExpectations *restarts.Expectations
+	// tenantSecrets is the cache of the metadata of every Secret (the tenant
+	// Secret informer): whether a rendered configuration Secret exists, and
+	// which ones the garbage collection looks at, without an API call per
+	// sync (fork note 44). nil in tests that do not set it.
+	tenantSecrets cache.Indexer
 
 	// healthCheckQueue is a rate limited work queue. This is used to queue work to be
 	// processed instead of performing it as soon as a change happens. This
@@ -384,6 +389,7 @@ func NewController(
 
 	// A change of a Secret a tenant renders its configuration from (fork note 27)
 	tenantSecretInformer.AddEventHandler(controller.tenantSecretHandlers())
+	controller.tenantSecrets = tenantSecretInformer.GetIndexer()
 
 	return controller
 }
@@ -1287,6 +1293,11 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 
 		// check if the system config has changed
 		// if changed, minio request the systemCfg must be the same to restart.
+		// Only the RollingUpdate path uses it; with Operator-driven restarts
+		// it was read from the API and thrown away in every sync (fork note 44).
+		if restartsByOperator {
+			continue
+		}
 		expectedSystemCfg, err := c.getSystemCfgFromStatefulSet(ctx, expectedStatefulSet)
 		if err != nil {
 			return WrapResult(Result{}, err)
@@ -1295,7 +1306,7 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 		if err != nil {
 			return WrapResult(Result{}, err)
 		}
-		if !maps.Equal(expectedSystemCfg, existingSystemCfg) && !restartsByOperator {
+		if !maps.Equal(expectedSystemCfg, existingSystemCfg) {
 			// find all existing statefulSet pods and delete them
 			err = c.DeletePodsByStatefulSet(ctx, existingStatefulSet)
 			if err != nil {

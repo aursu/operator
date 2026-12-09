@@ -92,8 +92,12 @@ func (c *Controller) syncConfiguration(ctx context.Context, tenant *miniov2.Tena
 	if err != nil {
 		return nil, err
 	}
-	if _, err := c.kubeClientSet.CoreV1().Secrets(tenant.Namespace).Create(ctx, secret, metav1.CreateOptions{}); err != nil && !k8serrors.IsAlreadyExists(err) {
-		return nil, err
+	// A rendered Secret is named after its content and never changes: once
+	// the cache has it, there is nothing to create (fork note 44).
+	if !c.cachedSecret(tenant.Namespace, secret.Name) {
+		if _, err := c.kubeClientSet.CoreV1().Secrets(tenant.Namespace).Create(ctx, secret, metav1.CreateOptions{}); err != nil && !k8serrors.IsAlreadyExists(err) {
+			return nil, err
+		}
 	}
 	// The sources of the decision, before the status names its hash: a
 	// crash between the two leaves the sources of the newer hash, and the
@@ -319,9 +323,7 @@ func rendersFrom(tenant *miniov2.Tenant, name string) bool {
 // creates every pod from the update revision, and never moves the current
 // revision on.
 func (c *Controller) gcRenderedConfigurations(ctx context.Context, tenant *miniov2.Tenant, applied string) error {
-	list, err := c.kubeClientSet.CoreV1().Secrets(tenant.Namespace).List(ctx, metav1.ListOptions{
-		LabelSelector: fmt.Sprintf("%s=%s,%s", miniov2.TenantLabel, tenant.Name, miniov2.RenderedConfigurationLabel),
-	})
+	list, err := c.renderedSecrets(ctx, tenant)
 	if err != nil {
 		return err
 	}
@@ -333,10 +335,10 @@ func (c *Controller) gcRenderedConfigurations(ctx context.Context, tenant *minio
 	for _, pod := range pods {
 		inUse[configurationSecretOf(&pod.Spec)] = true
 	}
-	var unused []corev1.Secret
-	for _, secret := range list.Items {
-		if !inUse[secret.Name] && metav1.IsControlledBy(&secret, tenant) {
-			unused = append(unused, secret)
+	var unused []metav1.ObjectMeta
+	for i := range list {
+		if !inUse[list[i].Name] && metav1.IsControlledBy(&list[i], tenant) {
+			unused = append(unused, list[i])
 		}
 	}
 	if len(unused) == 0 {
@@ -387,4 +389,46 @@ func (c *Controller) gcRenderedConfigurations(ctx context.Context, tenant *minio
 		klog.Infof("%s/%s: deleted unused configuration Secret %s", tenant.Namespace, tenant.Name, secret.Name)
 	}
 	return nil
+}
+
+// cachedSecret reports whether the Secret metadata cache has the Secret
+// namespace/name. False when there is no cache: the caller then asks the API.
+func (c *Controller) cachedSecret(namespace, name string) bool {
+	if c.tenantSecrets == nil {
+		return false
+	}
+	_, exists, err := c.tenantSecrets.GetByKey(namespace + "/" + name)
+	return err == nil && exists
+}
+
+// renderedSecrets returns the metadata of the tenant's rendered configuration
+// Secrets: from the Secret metadata cache, or from the API when there is
+// none. A Secret the cache does not have yet is collected by a later sync.
+func (c *Controller) renderedSecrets(ctx context.Context, tenant *miniov2.Tenant) ([]metav1.ObjectMeta, error) {
+	if c.tenantSecrets != nil {
+		if items, err := c.tenantSecrets.ByIndex(cache.NamespaceIndex, tenant.Namespace); err == nil {
+			var out []metav1.ObjectMeta
+			for _, item := range items {
+				meta, ok := item.(*metav1.PartialObjectMetadata)
+				if !ok || meta.Labels[miniov2.TenantLabel] != tenant.Name {
+					continue
+				}
+				if _, ok := meta.Labels[miniov2.RenderedConfigurationLabel]; ok {
+					out = append(out, meta.ObjectMeta)
+				}
+			}
+			return out, nil
+		}
+	}
+	list, err := c.kubeClientSet.CoreV1().Secrets(tenant.Namespace).List(ctx, metav1.ListOptions{
+		LabelSelector: fmt.Sprintf("%s=%s,%s", miniov2.TenantLabel, tenant.Name, miniov2.RenderedConfigurationLabel),
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]metav1.ObjectMeta, 0, len(list.Items))
+	for i := range list.Items {
+		out = append(out, list.Items[i].ObjectMeta)
+	}
+	return out, nil
 }
