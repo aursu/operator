@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
@@ -65,6 +66,10 @@ func (c *Controller) getTenantCredentials(ctx context.Context, tenant *miniov2.T
 		if name == "" {
 			continue
 		}
+		key := tenant.Namespace + "/" + name
+		if cached, ok := c.renderedCredentials.get(key); ok {
+			return credentialsOf(cached)
+		}
 		secret, err := c.kubeClientSet.CoreV1().Secrets(tenant.Namespace).Get(ctx, name, metav1.GetOptions{})
 		if k8serrors.IsNotFound(err) {
 			continue
@@ -75,9 +80,61 @@ func (c *Controller) getTenantCredentials(ctx context.Context, tenant *miniov2.T
 		if _, ok := secret.Labels[miniov2.RenderedConfigurationLabel]; !ok {
 			continue
 		}
-		return credentialsOf(miniov2.ParseRawConfiguration(secret.Data[configuration.RenderedConfigKey]))
+		parsed := miniov2.ParseRawConfiguration(secret.Data[configuration.RenderedConfigKey])
+		c.renderedCredentials.put(key, parsed)
+		return credentialsOf(parsed)
 	}
 	return c.sourceCredentials(ctx, tenant)
+}
+
+// renderedCredentialsLimit bounds the cache of parsed rendered
+// configurations: a few per tenant are in use at a time.
+const renderedCredentialsLimit = 512
+
+// credentialsCache keeps the parsed configuration of rendered Secrets by
+// namespace/name. A rendered Secret is immutable and named after the hash of
+// its content, so the same name always holds the same configuration; the
+// health check (every second while a tenant is not green) and the sync no
+// longer read it from the API each time (fork note 46). The zero value is
+// ready to use; a nil cache caches nothing.
+type credentialsCache struct {
+	mu      sync.Mutex
+	entries map[string]map[string][]byte
+}
+
+func (c *credentialsCache) get(key string) (map[string][]byte, bool) {
+	if c == nil {
+		return nil, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	v, ok := c.entries[key]
+	if !ok {
+		return nil, false
+	}
+	out := make(map[string][]byte, len(v))
+	for k, b := range v {
+		out[k] = append([]byte(nil), b...)
+	}
+	return out, true
+}
+
+func (c *credentialsCache) put(key string, value map[string][]byte) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil || len(c.entries) >= renderedCredentialsLimit {
+		// a few entries per tenant are live; dropping all is cheaper than
+		// tracking their use
+		c.entries = map[string]map[string][]byte{}
+	}
+	stored := make(map[string][]byte, len(value))
+	for k, b := range value {
+		stored[k] = append([]byte(nil), b...)
+	}
+	c.entries[key] = stored
 }
 
 // runningConfiguration returns the rendered configuration Secret most of

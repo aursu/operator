@@ -727,3 +727,34 @@ func TestHandleTenantSecret(t *testing.T) {
 func partial(namespace, name string, labels map[string]string) *metav1.PartialObjectMetadata {
 	return &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name, Labels: labels}}
 }
+
+// The credentials of a rendered Secret are read from the API once: the
+// Secret is immutable and named after its content (fork note 46).
+func TestRenderedCredentialsCached(t *testing.T) {
+	tenant := configTenant()
+	rendered := renderedSecret(tenant, "aaaaaaaaaaaaaaaa", "p1")
+	kube := fake.NewSimpleClientset(rendered)
+	c, _ := configController(kube, tenant)
+	c.renderedCredentials = &credentialsCache{}
+	tenant.Status.Configuration = &miniov2.ConfigurationStatus{Applied: "aaaaaaaaaaaaaaaa"}
+	for i := 0; i < 3; i++ {
+		creds, err := c.getTenantCredentials(context.Background(), tenant)
+		if err != nil || string(creds["secretkey"]) != "p1" {
+			t.Fatalf("credentials %v, %v", creds, err)
+		}
+		creds["secretkey"] = []byte("changed by the caller")
+	}
+	if n := countGets(kube, rendered.Name); n != 1 {
+		t.Errorf("%d GETs of the rendered Secret for three calls, want 1", n)
+	}
+}
+
+func countGets(kube *fake.Clientset, name string) int {
+	n := 0
+	for _, a := range kube.Actions() {
+		if ga, ok := a.(k8stesting.GetActionImpl); ok && a.GetResource().Resource == "secrets" && ga.GetName() == name {
+			n++
+		}
+	}
+	return n
+}

@@ -193,6 +193,9 @@ type Controller struct {
 	// restartExpectations remember the pods deleted for a restart until the
 	// pod informer has seen them go (fork note 22)
 	restartExpectations *restarts.Expectations
+	// renderedCredentials caches the parsed configuration of rendered
+	// Secrets for getTenantCredentials (fork note 46).
+	renderedCredentials *credentialsCache
 
 	// healthCheckQueue is a rate limited work queue. This is used to queue work to be
 	// processed instead of performing it as soon as a change happens. This
@@ -273,6 +276,7 @@ func NewController(
 		statefulSetListerSynced:   statefulSetInformer.Informer().HasSynced,
 		podInformer:               podInformer,
 		restartExpectations:       restarts.NewExpectations(restarts.DefaultExpectationsTTL),
+		renderedCredentials:       &credentialsCache{},
 		deploymentLister:          deploymentInformer.Lister(),
 		deploymentListerSynced:    deploymentInformer.Informer().HasSynced,
 		tenantsSynced:             tenantInformer.Informer().HasSynced,
