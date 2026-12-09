@@ -71,7 +71,11 @@ func (p Preconditions) Check() map[Blocker]string {
 		// Nothing restarts.
 		return blockers
 	}
-	if p.Health != miniov2.HealthStatusGreen && !p.Expanding {
+	// A red tenant serves nothing: a restart of all its servers at once
+	// cannot take more from it, and the change may be what it needs (fork
+	// note 30). A yellow one still serves, and waits.
+	downAnyway := p.Class >= ClassServersImage && p.Health == miniov2.HealthStatusRed
+	if p.Health != miniov2.HealthStatusGreen && !p.Expanding && !downAnyway {
 		blockers[BlockerTenantNotHealthy] = fmt.Sprintf("health is %q", p.Health)
 	}
 	if p.KES != nil && !StatefulSetSettled(p.KES) {

@@ -120,7 +120,12 @@ func GetFullTenantConfig(tenant *miniov2.Tenant, configSecret *corev1.Secret, ge
 	seededVars := parseConfEnvSecret(configSecret)
 	rootUserFound := false
 	rootPwdFound := false
+	// An empty value is no credential: MinIO refuses to start with it (fork
+	// note 30), and the Operator could not call the servers with it.
 	for _, env := range seededVars {
+		if env.Value == "" {
+			continue
+		}
 		if env.Name == "MINIO_ROOT_USER" {
 			rootUserFound = true
 		}

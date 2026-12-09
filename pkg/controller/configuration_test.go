@@ -289,6 +289,128 @@ func TestSetConfigurationStatusTenantChanged(t *testing.T) {
 	}
 }
 
+// A change of the sources that leaves config.env as it is still reaches the
+// snapshot the next decision holds (fork note 30): the rendered Secret keeps
+// the sources of its first render, the sources Secret those of the latest
+// decision.
+func TestSyncConfigurationSourcesKept(t *testing.T) {
+	ctx := context.Background()
+	base := configTenant()
+	kube := fake.NewSimpleClientset(
+		secret("t1-env-configuration", map[string]string{"config.env": configEnv("p1")}),
+		secret("oidc", map[string]string{"secret": "s1"}),
+	)
+	c, _ := configController(kube, base)
+	_, status, err := syncAt(t, c, base, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applied := status.Applied
+
+	// an optional reference to a Secret that does not exist yet: config.env
+	// is the same, so is the hash
+	optional := true
+	withOptional := base.DeepCopy()
+	withOptional.Spec.Env = append(withOptional.Spec.Env, corev1.EnvVar{
+		Name: "MINIO_OPTIONAL",
+		ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+			LocalObjectReference: corev1.LocalObjectReference{Name: "opt"}, Key: "key", Optional: &optional,
+		}},
+	})
+	_, status, err = syncAt(t, c, withOptional, status, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Applied != applied || status.Pending != "" {
+		t.Fatalf("status %+v, want %s and nothing pending", status, applied)
+	}
+	// the Secret created later is a change of a Secret: it waits
+	if _, err := kube.CoreV1().Secrets("ns").Create(ctx, secret("opt", map[string]string{"key": "v"}), metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	_, status, err = syncAt(t, c, withOptional, status, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Applied != applied || status.Pending == "" {
+		t.Errorf("status %+v, want %s held and the new value pending", status, applied)
+	}
+}
+
+// Another configuration Secret with the same content: the next change in it
+// waits for confirmation like any other.
+func TestSyncConfigurationSecretRenamed(t *testing.T) {
+	ctx := context.Background()
+	base := configTenant()
+	kube := fake.NewSimpleClientset(
+		secret("t1-env-configuration", map[string]string{"config.env": configEnv("p1")}),
+		secret("t1-env-2", map[string]string{"config.env": configEnv("p1")}),
+		secret("oidc", map[string]string{"secret": "s1"}),
+	)
+	c, _ := configController(kube, base)
+	_, status, err := syncAt(t, c, base, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applied := status.Applied
+	renamed := base.DeepCopy()
+	renamed.Spec.Configuration = &corev1.LocalObjectReference{Name: "t1-env-2"}
+	_, status, err = syncAt(t, c, renamed, status, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Applied != applied || status.Pending != "" {
+		t.Fatalf("status %+v, want %s: the same content", status, applied)
+	}
+	if _, err := kube.CoreV1().Secrets("ns").Update(ctx, secret("t1-env-2", map[string]string{"config.env": configEnv("p2")}), metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	_, status, err = syncAt(t, c, renamed, status, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Applied != applied || status.Pending == "" {
+		t.Errorf("status %+v, want the rotation pending", status)
+	}
+}
+
+// An empty root password in a Secret change is reported, not pending: it
+// could be confirmed, and MinIO would not start with it.
+func TestSyncConfigurationEmptyRootPassword(t *testing.T) {
+	ctx := context.Background()
+	base := configTenant()
+	kube := fake.NewSimpleClientset(
+		secret("t1-env-configuration", map[string]string{"config.env": configEnv("p1")}),
+		secret("oidc", map[string]string{"secret": "s1"}),
+	)
+	c, _ := configController(kube, base)
+	_, status, err := syncAt(t, c, base, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty := "export MINIO_ROOT_USER=\"minio\"\nexport MINIO_ROOT_PASSWORD=\"\"\n"
+	if _, err := kube.CoreV1().Secrets("ns").Update(ctx, secret("t1-env-configuration", map[string]string{"config.env": empty}), metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	_, status, err = syncAt(t, c, base, status, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Pending != "" || !strings.Contains(status.Message, "root") {
+		t.Errorf("status %+v, want no pending hash and the reason", status)
+	}
+
+	// a new tenant whose password is empty renders nothing
+	kube = fake.NewSimpleClientset(
+		secret("t1-env-configuration", map[string]string{"config.env": empty}),
+		secret("oidc", map[string]string{"secret": "s1"}),
+	)
+	c, _ = configController(kube, base)
+	if _, _, err := syncAt(t, c, base, nil, nil); !errors.Is(err, errConfigurationNotRendered) {
+		t.Errorf("error %v, want errConfigurationNotRendered", err)
+	}
+}
+
 // No configuration at all: nothing is written, the reason is in the status.
 func TestSyncConfigurationNotRendered(t *testing.T) {
 	base := configTenant()

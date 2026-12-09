@@ -74,3 +74,4 @@ A release `v7.1.1-aursu.<N>` is a pull request, then a tag; the tag starts
 | 27 | [The servers run the rendered configuration; Secret changes on confirmation](notes/27-rendered-configuration-applied.md) |
 | 28 | [Fixes after a review of the restarts and the rendered configuration](notes/28-restarts-review-fixes.md) |
 | 29 | [Review fixes, second part: a deleted configuration Secret, the restart target in statefulset mode](notes/29-review-fixes-second.md) |
+| 30 | [Fixes after a second review: pool removal, a broken pod, the sources snapshot, an empty root password](notes/30-review-02-fixes.md) |

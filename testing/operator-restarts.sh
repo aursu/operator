@@ -22,6 +22,9 @@
 #     and going back to the old image leaves the pods alone;
 #   - another reference of the same binary (class ServersImage) replaces
 #     every pod at once;
+#   - a pool removed after its decommission: the remaining servers restart
+#     once, together, without it, and only then is its StatefulSet deleted
+#     (fork note 30);
 #   - v1.min.io/restarts: statefulset goes back to RollingUpdate, where an
 #     image change still tries MinIO's in-place update first (fork note 23).
 # This script requires: kubectl, kind, jq.
@@ -115,6 +118,64 @@ function wait_pods_image() {
   done
   print_tenant_diagnostics "$namespace" "$tenant_selector"
   die "the pods did not all get $1 (have $n of $2)"
+}
+
+# The pool-1 argument the servers run with, from the rendered configuration
+function second_pool_argument() {
+  local applied
+  applied=$(kubectl -n "$namespace" get tenant "$tenant" -o jsonpath='{.status.configuration.applied}')
+  kubectl -n "$namespace" get secret "${tenant}-config-${applied}" -o jsonpath='{.data.config\.env}' | base64 -d |
+    sed -n 's/^export MINIO_ARGS="\(.*\)"$/\1/p' | tr ' ' '\n' | grep -- '-pool-1-'
+}
+
+# Decommissions pool-1 with mc, removes it from the Tenant, and checks that
+# the remaining servers restart once, all together, before its StatefulSet
+# is deleted, and that the tenant stays healthy.
+function remove_second_pool() {
+  local pool user password before after i
+  pool=$(second_pool_argument)
+  [[ -n $pool ]] || die "no pool-1 in MINIO_ARGS"
+  echo "pool-1: $pool"
+  user=$(kubectl -n "$namespace" get secret storage-configuration -o go-template='{{index .data "config.env"|base64decode }}' | sed -n 's/^export MINIO_ROOT_USER="\(.*\)"$/\1/p')
+  password=$(kubectl -n "$namespace" get secret storage-configuration -o go-template='{{index .data "config.env"|base64decode }}' | sed -n 's/^export MINIO_ROOT_PASSWORD="\(.*\)"$/\1/p')
+  # shellcheck disable=SC2016  # $s expands in the pod
+  try kubectl -n "$namespace" run --restart=Never decommission-mc --image "${TEST_MC_IMAGE}" \
+    --env="MC_HOST_minio=https://${user}:${password}@minio.${namespace}.svc.cluster.local" --env="POOL=${pool}" \
+    --command -- bash -c 'mc --insecure admin decommission start minio/ "$POOL" &&
+      for i in $(seq 1 120); do s=$(mc --insecure admin decommission status minio/ "$POOL" 2>&1); echo "$s";
+        [[ $s == *omplete* ]] && exit 0; sleep 5; done; exit 1'
+  if ! kubectl -n "$namespace" wait --for=jsonpath='{.status.phase}'=Succeeded --timeout=11m pod/decommission-mc; then
+    kubectl -n "$namespace" logs decommission-mc | tail -n 20
+    die "the decommission of pool-1 did not complete"
+  fi
+  kubectl -n "$namespace" logs decommission-mc | tail -n 2
+  try kubectl -n "$namespace" delete pod decommission-mc
+
+  remember_target
+  before=$(kubectl -n "$namespace" get pods -l "$tenant_selector,v1.min.io/pool=pool-0" -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.uid}{"\n"}{end}' | sort)
+  try kubectl -n "$namespace" patch tenant "$tenant" --type=json -p '[{"op":"remove","path":"/spec/pools/1"}]'
+  wait_restart_phase Done 600
+  for i in $(seq 1 60); do
+    if ! kubectl -n "$namespace" get statefulset "${tenant}-pool-1" >/dev/null 2>&1 &&
+      [[ $(kubectl -n "$namespace" get tenant "$tenant" -o jsonpath='{.status.pools[*].ssName}') == "${tenant}-pool-0" ]]; then
+      break
+    fi
+    if [[ $i -eq 60 ]]; then
+      kubectl -n "$namespace" get statefulsets,tenant
+      die "pool-1 was not removed"
+    fi
+    sleep 2
+  done
+  after=$(kubectl -n "$namespace" get pods -l "$tenant_selector,v1.min.io/pool=pool-0" -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.uid}{"\n"}{end}' | sort)
+  if [[ $(comm -12 <(echo "$before") <(echo "$after") | grep -c .) != 0 ]]; then
+    die "a server of pool-0 was not restarted without pool-1"
+  fi
+  if ! kubectl -n "$namespace" get events --field-selector reason=PoolRemoved -o name | grep -q .; then
+    die "no PoolRemoved event"
+  fi
+  [[ -z $(second_pool_argument) ]] || die "pool-1 is still in MINIO_ARGS"
+  wait_for_n_tenant_pods 4 "$namespace" "$tenant"
+  check_tenant_status "$namespace" "$tenant"
 }
 
 function main() {
@@ -241,17 +302,20 @@ function main() {
   fi
   check_tenant_status "$namespace" "$tenant"
 
+  echo "* A pool removed: decommissioned, then the remaining servers restart without it"
+  remove_second_pool
+
   echo "* v1.min.io/restarts: statefulset goes back to RollingUpdate"
   try kubectl -n "$namespace" annotate tenant "$tenant" v1.min.io/restarts=statefulset
   for _ in $(seq 1 60); do
     if kubectl -n "$namespace" get statefulsets -l "$tenant_selector" -o jsonpath='{.items[*].spec.updateStrategy.type}' |
-      grep -qx 'RollingUpdate RollingUpdate'; then
+      grep -qx 'RollingUpdate'; then
       break
     fi
     sleep 2
   done
   kubectl -n "$namespace" get statefulsets -l "$tenant_selector" -o jsonpath='{.items[*].spec.updateStrategy.type}' |
-    grep -qx 'RollingUpdate RollingUpdate' || die "the StatefulSets did not go back to RollingUpdate"
+    grep -qx 'RollingUpdate' || die "the StatefulSet did not go back to RollingUpdate"
   check_tenant_status "$namespace" "$tenant"
   # The restart target is removed with the strategy: left there, the Operator
   # would update the StatefulSets in every sync.
@@ -271,7 +335,7 @@ function main() {
   done
   kubectl -n "$namespace" get events --field-selector reason=InPlaceUpdateSkipped -o name | grep -q . ||
     die "no InPlaceUpdateSkipped event on the RollingUpdate path"
-  wait_pods_image "${TEST_MINIO_REPOSITORY}:${TEST_MINIO_TAG}" 8
+  wait_pods_image "${TEST_MINIO_REPOSITORY}:${TEST_MINIO_TAG}" 4
   check_tenant_status "$namespace" "$tenant"
 
   restart_events

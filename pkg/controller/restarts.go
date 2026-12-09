@@ -223,6 +223,33 @@ func (c *Controller) syncRestarts(ctx context.Context, tenant *miniov2.Tenant, p
 
 	// Pods that cannot start on their revision are replaced at once, even
 	// when the tenant is not healthy.
+	//
+	// A change of the class Servers or ServersImage replaces every outdated
+	// pod with them: a server alone on the new binary or configuration
+	// cannot join servers that still run the old one, so replacing only the
+	// broken pod would leave it out for good, the tenant never healthy and
+	// the restart held for ever (fork note 30). The tenant's health does not
+	// hold that back, since a broken pod makes it unhealthy; the other
+	// preconditions still do.
+	if len(broken) > 0 && view.class >= restarts.ClassServersImage {
+		delete(blockers, restarts.BlockerTenantNotHealthy)
+		if len(blockers) > 0 {
+			return c.restartBlocked(ctx, tenant, view, blockers)
+		}
+		pods := outdated(view.states)
+		for _, s := range pods {
+			if err := c.deleteRestartPod(ctx, key, s.Pod); err != nil {
+				return 0, err
+			}
+		}
+		c.recorder.Event(tenant, corev1.EventTypeNormal, "RestartServers",
+			fmt.Sprintf("Every outdated pod deleted at once, %d of them unable to start (class %s, target %s)",
+				len(broken), view.class, view.target))
+		if _, err := c.setRestartStatus(ctx, tenant, view, miniov2.RestartPhaseApplying, nil, ""); err != nil {
+			return 0, err
+		}
+		return restartProgressRequeue, nil
+	}
 	if len(broken) > 0 {
 		for _, s := range broken {
 			if err := c.deleteRestartPod(ctx, key, s.Pod); err != nil {
@@ -238,6 +265,13 @@ func (c *Controller) syncRestarts(ctx context.Context, tenant *miniov2.Tenant, p
 	// runs for this target they are not checked again: the restart itself
 	// makes the tenant unhealthy for a while.
 	if !sameTarget || status.Phase != miniov2.RestartPhaseApplying {
+		// Some servers already run the new binary or configuration and the
+		// others do not (a pod re-created while the restart was held): they
+		// cannot form one cluster, so the tenant cannot become healthy
+		// before the others restart too.
+		if view.class >= restarts.ClassServersImage && len(outdated(view.states)) < len(view.states) {
+			delete(blockers, restarts.BlockerTenantNotHealthy)
+		}
 		if len(blockers) > 0 {
 			return c.restartBlocked(ctx, tenant, view, blockers)
 		}

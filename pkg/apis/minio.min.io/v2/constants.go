@@ -90,6 +90,12 @@ const ApplyConfigurationAnnotation = "v1.min.io/apply-configuration"
 // Operator rendered for a tenant; its value is the configuration's hash.
 const RenderedConfigurationLabel = "v1.min.io/rendered-configuration"
 
+// ConfigurationSourcesLabel marks the Secret that keeps the sources of the
+// tenant's applied configuration (fork note 30); its value is the tenant
+// name. The annotation RenderedConfigurationLabel on it names the hash of
+// the configuration they are the sources of.
+const ConfigurationSourcesLabel = "v1.min.io/configuration-sources"
+
 // MinIOPort specifies the default Tenant port number.
 const MinIOPort = 9000
 

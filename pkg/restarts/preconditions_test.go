@@ -89,6 +89,10 @@ func TestPreconditions(t *testing.T) {
 		{"template, green", Preconditions{Class: ClassTemplate, Health: miniov2.HealthStatusGreen, Pools: []*appsv1.StatefulSet{parallel}}, nil},
 		{"template, yellow", Preconditions{Class: ClassTemplate, Health: miniov2.HealthStatusYellow}, []string{"TenantNotHealthy"}},
 		{"servers, health unknown", Preconditions{Class: ClassServers, Health: ""}, []string{"TenantNotHealthy"}},
+		{"servers, red: down anyway", Preconditions{Class: ClassServers, Health: miniov2.HealthStatusRed}, nil},
+		{"servers image, red: down anyway", Preconditions{Class: ClassServersImage, Health: miniov2.HealthStatusRed}, nil},
+		{"servers, yellow", Preconditions{Class: ClassServers, Health: miniov2.HealthStatusYellow}, []string{"TenantNotHealthy"}},
+		{"template, red", Preconditions{Class: ClassTemplate, Health: miniov2.HealthStatusRed}, []string{"TenantNotHealthy"}},
 		{"sidecar, KES not ready", Preconditions{Class: ClassSidecar, Health: miniov2.HealthStatusGreen, KES: kesSS(false)}, []string{"KESNotReady"}},
 		{"servers, KES ready", Preconditions{Class: ClassServers, Health: miniov2.HealthStatusGreen, KES: kesSS(true)}, nil},
 		{"servers, OrderedReady with probe", Preconditions{
@@ -124,7 +128,7 @@ func TestPreconditions(t *testing.T) {
 		}, nil},
 		{"servers, KES scaled to zero", Preconditions{Class: ClassServers, Health: miniov2.HealthStatusGreen, KES: kesScaledToZero()}, []string{"KESNotReady"}},
 		{"everything", Preconditions{
-			Class: ClassServers, Health: miniov2.HealthStatusRed, KES: kesSS(false),
+			Class: ClassServers, Health: miniov2.HealthStatusYellow, KES: kesSS(false),
 			Pools: []*appsv1.StatefulSet{orderedProbe},
 		}, []string{"KESNotReady", "OrderedReadyWithProbe", "TenantNotHealthy"}},
 	}

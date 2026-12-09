@@ -277,8 +277,42 @@ func RenderedSecret(tenant *miniov2.Tenant, decision Decision) (*corev1.Secret, 
 	}, nil
 }
 
+// SourcesSecretName is the name of the Secret that keeps the sources of the
+// tenant's applied configuration.
+func SourcesSecretName(tenant *miniov2.Tenant) string {
+	return tenant.Name + "-config-sources"
+}
+
+// SourcesSecret returns the Secret that keeps the sources of the applied
+// configuration hash (fork note 30). A rendered Secret is named after its
+// config.env only and cannot change, so the sources it was first rendered
+// from go stale when a change of the sources leaves config.env as it is (an
+// optional reference to a Secret that does not exist yet, another
+// configuration Secret with the same content). This one is written with
+// every decision. It is never mounted into a pod.
+func SourcesSecret(tenant *miniov2.Tenant, hash string, sources Sources) (*corev1.Secret, error) {
+	raw, err := json.Marshal(sources)
+	if err != nil {
+		return nil, err
+	}
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      SourcesSecretName(tenant),
+			Namespace: tenant.Namespace,
+			Labels: map[string]string{
+				miniov2.TenantLabel:               tenant.Name,
+				miniov2.ConfigurationSourcesLabel: tenant.Name,
+			},
+			Annotations:     map[string]string{miniov2.RenderedConfigurationLabel: hash},
+			OwnerReferences: tenant.OwnerRef(),
+		},
+		Type: corev1.SecretTypeOpaque,
+		Data: map[string][]byte{RenderedSourcesKey: raw},
+	}, nil
+}
+
 // SourcesFromSecret returns the sources a rendered configuration Secret was
-// made from.
+// made from, or those a sources Secret keeps.
 func SourcesFromSecret(secret *corev1.Secret) (*Sources, error) {
 	raw, ok := secret.Data[RenderedSourcesKey]
 	if !ok {
