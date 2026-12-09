@@ -25,6 +25,7 @@ import (
 	"time"
 
 	kubeinformers "k8s.io/client-go/informers"
+	appsinformers "k8s.io/client-go/informers/apps/v1"
 
 	"github.com/minio/operator/pkg/utils"
 
@@ -193,6 +194,13 @@ type Controller struct {
 	// restartExpectations remember the pods deleted for a restart until the
 	// pod informer has seen them go (fork note 22)
 	restartExpectations *restarts.Expectations
+	// revisionLister serves the ControllerRevisions of the pool StatefulSets
+	// (fork note 45); nil in tests that do not set it.
+	revisionLister       appslisters.ControllerRevisionLister
+	revisionListerSynced cache.InformerSynced
+	// dryRuns remembers the result of the server-side dry-run update of a
+	// pool StatefulSet (fork note 45).
+	dryRuns *dryRunCache
 
 	// healthCheckQueue is a rate limited work queue. This is used to queue work to be
 	// processed instead of performing it as soon as a change happens. This
@@ -237,6 +245,7 @@ func NewController(
 	policyBindingInformer stsInformers.PolicyBindingInformer,
 	kubeInformerFactoryInOperatorNamespace kubeinformers.SharedInformerFactory,
 	tenantSecretInformer cache.SharedIndexInformer,
+	revisionInformer appsinformers.ControllerRevisionInformer,
 ) *Controller {
 	statefulSetInformer := kubeInformerFactory.Apps().V1().StatefulSets()
 	deploymentInformer := kubeInformerFactory.Apps().V1().Deployments()
@@ -273,6 +282,9 @@ func NewController(
 		statefulSetListerSynced:   statefulSetInformer.Informer().HasSynced,
 		podInformer:               podInformer,
 		restartExpectations:       restarts.NewExpectations(restarts.DefaultExpectationsTTL),
+		revisionLister:            revisionInformer.Lister(),
+		revisionListerSynced:      revisionInformer.Informer().HasSynced,
+		dryRuns:                   newDryRunCache(),
 		deploymentLister:          deploymentInformer.Lister(),
 		deploymentListerSynced:    deploymentInformer.Informer().HasSynced,
 		tenantsSynced:             tenantInformer.Informer().HasSynced,
@@ -431,7 +443,7 @@ func leaderRun(ctx context.Context, c *Controller, threadiness int, notification
 
 	// Wait for the caches to be synced before starting workers
 	klog.Info("Waiting for informer caches to sync")
-	if ok := cache.WaitForCacheSync(ctx.Done(), c.statefulSetListerSynced, c.deploymentListerSynced, c.tenantsSynced, c.policyBindingListerSynced, c.secretListerSynced, c.podInformer.HasSynced); !ok {
+	if ok := cache.WaitForCacheSync(ctx.Done(), c.statefulSetListerSynced, c.deploymentListerSynced, c.tenantsSynced, c.policyBindingListerSynced, c.secretListerSynced, c.podInformer.HasSynced, c.revisionListerSynced); !ok {
 		panic("failed to wait for caches to sync")
 	}
 

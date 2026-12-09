@@ -387,7 +387,7 @@ func (c *Controller) restartView(ctx context.Context, pools []restartPool) (*res
 	templates := map[string]*corev1.PodTemplateSpec{}
 	for _, p := range pools {
 		candidate := candidateStatefulSet(p.live, p.expected)
-		desired, err := restarts.DesiredStatefulSet(ctx, c.kubeClientSet, candidate)
+		desired, err := c.desiredStatefulSet(ctx, candidate)
 		if err != nil {
 			return nil, fmt.Errorf("dry-run update of StatefulSet %s/%s: %w", p.live.Namespace, p.live.Name, err)
 		}
@@ -411,7 +411,11 @@ func (c *Controller) restartView(ctx context.Context, pools []restartPool) (*res
 		if err != nil {
 			return nil, err
 		}
-		revisions, err := c.poolRevisions(ctx, p.live)
+		need := []string{p.live.Status.UpdateRevision}
+		for _, pod := range pods {
+			need = append(need, restarts.PodRevision(pod))
+		}
+		revisions, err := c.poolRevisions(ctx, p.live, need)
 		if err != nil {
 			return nil, err
 		}
@@ -467,11 +471,35 @@ func (c *Controller) poolPods(ss *appsv1.StatefulSet) ([]*corev1.Pod, error) {
 	return pods, nil
 }
 
-// poolRevisions returns the ControllerRevisions of a pool StatefulSet by name.
-func (c *Controller) poolRevisions(ctx context.Context, ss *appsv1.StatefulSet) (map[string]*appsv1.ControllerRevision, error) {
+// poolRevisions returns the ControllerRevisions of a pool StatefulSet by name:
+// from the informer cache when it has every revision of need (the pods' own
+// and the update revision), else from the API. A revision missing from a
+// cache that lags would make a pod's revision unknown, which classifies as
+// Servers and restarts every server (fork note 45).
+func (c *Controller) poolRevisions(ctx context.Context, ss *appsv1.StatefulSet, need []string) (map[string]*appsv1.ControllerRevision, error) {
 	selector, err := metav1.LabelSelectorAsSelector(ss.Spec.Selector)
 	if err != nil {
 		return nil, err
+	}
+	if c.revisionLister != nil {
+		if cached, err := c.revisionLister.ControllerRevisions(ss.Namespace).List(selector); err == nil {
+			revisions := map[string]*appsv1.ControllerRevision{}
+			for _, revision := range cached {
+				if metav1.IsControlledBy(revision, ss) {
+					revisions[revision.Name] = revision
+				}
+			}
+			complete := true
+			for _, name := range need {
+				if _, ok := revisions[name]; name != "" && !ok {
+					complete = false
+					break
+				}
+			}
+			if complete {
+				return revisions, nil
+			}
+		}
 	}
 	list, err := c.kubeClientSet.AppsV1().ControllerRevisions(ss.Namespace).List(ctx, metav1.ListOptions{LabelSelector: selector.String()})
 	if err != nil {
