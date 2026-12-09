@@ -116,25 +116,25 @@ func TestHold(t *testing.T) {
 		ConfigEnv:     "old",
 		Values:        map[string]*string{"oidc/secret": str("old"), "opt/key": nil, "added/key": str("v")},
 	}
-	if got := Hold(applied, fresh); !reflect.DeepEqual(got, want) {
+	if got := Hold(applied, fresh, nil); !reflect.DeepEqual(got, want) {
 		t.Errorf("Hold() = %+v, want %+v", got, want)
 	}
 
 	other := fresh
 	other.Configuration = "t1-env-2"
-	if got := Hold(applied, other); got.ConfigEnv != "new" {
+	if got := Hold(applied, other, nil); got.ConfigEnv != "new" {
 		t.Errorf("another configuration Secret held its old content: %q", got.ConfigEnv)
 	}
-	if got := Hold(nil, fresh); !reflect.DeepEqual(got, fresh) {
+	if got := Hold(nil, fresh, nil); !reflect.DeepEqual(got, fresh) {
 		t.Errorf("Hold(nil) = %+v, want fresh", got)
 	}
 
 	// the configuration Secret is gone: its applied content is held
 	gone := Sources{Configuration: "t1-env", ConfigurationMissing: true, Values: fresh.Values}
-	if got := Hold(applied, gone); got.ConfigurationMissing || got.ConfigEnv != "old" {
+	if got := Hold(applied, gone, nil); got.ConfigurationMissing || got.ConfigEnv != "old" {
 		t.Errorf("Hold() with the configuration Secret gone = %+v, want the applied content", got)
 	}
-	if got := Hold(nil, gone); !got.ConfigurationMissing {
+	if got := Hold(nil, gone, nil); !got.ConfigurationMissing {
 		t.Errorf("Hold(nil) with the configuration Secret gone = %+v, want it missing", got)
 	}
 }
@@ -253,6 +253,7 @@ func TestDecide(t *testing.T) {
 	broken := sources("two", "a", nil)
 	broken.Values["oidc/client-secret"] = nil
 	deleted := Sources{Configuration: "t1-env", ConfigurationMissing: true, Values: applied.Values}
+	madeRequired := renderTenant(ref, secretRef("MINIO_OPTIONAL", "opt", "key", false))
 
 	tests := []struct {
 		name        string
@@ -277,6 +278,9 @@ func TestDecide(t *testing.T) {
 		{name: "rotation leaves a required value out: held, reported", tenant: base, applied: &applied, fresh: broken, want: applied, pendingErr: true},
 		{name: "configuration Secret deleted: held, reported", tenant: base, applied: &applied, fresh: deleted, want: applied, pendingErr: true},
 		{name: "configuration Secret deleted, a Tenant change: applied with the held content", tenant: withLiteral, applied: &applied, fresh: deleted, want: applied, pendingErr: true},
+		// the optional reference made required is a change of the Tenant: the
+		// held absence of its key is not held against the key that exists now
+		{name: "optional reference made required, its key there now: at once", tenant: madeRequired, applied: &applied, fresh: sources("one", "a", str("x")), want: sources("one", "a", str("x"))},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -308,6 +312,12 @@ func TestDecide(t *testing.T) {
 	}
 	if _, err := Decide(base, nil, deleted, ""); err == nil {
 		t.Error("first render without the configuration Secret: no error")
+	}
+	// made required while its key is still missing: an error that says what
+	// is missing, not a bare "not found" of an existing Secret
+	_, err := Decide(madeRequired, &applied, applied, "")
+	if err == nil || !strings.Contains(err.Error(), `secret "opt" does not exist or has none of the keys spec.env refers to`) {
+		t.Errorf("optional reference made required, its key missing: error %v", err)
 	}
 	noRoot := applied
 	noRoot.ConfigEnv = ""
