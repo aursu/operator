@@ -118,13 +118,8 @@ function install_tenant_with_image() {
 	try kubectl apply -f tenant-lite.yaml
 }
 
-# The fork's images carry no minio.minisig: the Operator must skip MinIO's
-# in-place update and say so, instead of failing on the missing file
-# (fork note 23).
-# The image change is a restart of the class ServersImage: the Operator
-# deletes every pod at once (fork notes 22, 25). MinIO's in-place update and
-# its InPlaceUpdateSkipped event belong to the RollingUpdate path
-# (v1.min.io/restarts: statefulset), checked by operator-restarts.sh.
+# The image change is a restart of the class ServersImage (fork notes 22,
+# 25). MinIO's in-place update is gone (fork note 33).
 function check_restart_servers() {
   echo "Checking that the Operator patched the new image into every server at once (fork note 32)"
   local waited=0

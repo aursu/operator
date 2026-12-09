@@ -15,15 +15,12 @@
 package v2
 
 import (
-	"archive/tar"
 	"bufio"
 	"bytes"
-	"compress/gzip"
 	"context"
 	"crypto/x509"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -234,75 +231,6 @@ func ReleaseTagToReleaseTime(releaseTag string) (releaseTime time.Time, err erro
 		return time.Parse(minioReleaseTagTimeLayoutBackup, releaseTimeStr)
 	}
 	return releaseTime, nil
-}
-
-// ErrTarFilesMissing is returned by ExtractTar when the archive ends before
-// every requested file was found.
-var ErrTarFilesMissing = errors.New("files missing from the tar file")
-
-// ExtractTar extracts all tar files from the list `filesToExtract` and puts the files in the `basePath` location
-func ExtractTar(filesToExtract []string, basePath, tarFileName string) error {
-	tarFile, err := os.Open(basePath + tarFileName)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = tarFile.Close()
-	}()
-
-	tr := tar.NewReader(tarFile)
-	if strings.HasSuffix(tarFileName, ".gz") {
-		gz, err := gzip.NewReader(tarFile)
-		if err != nil {
-			return err
-		}
-		defer func() {
-			_ = gz.Close()
-		}()
-		tr = tar.NewReader(gz)
-	}
-
-	success := len(filesToExtract)
-	for {
-		header, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			// only success if we have found all files
-			if success == 0 {
-				break
-			}
-		}
-
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return fmt.Errorf("Tar file contains only %d out of %d files: %w", len(filesToExtract)-success, len(filesToExtract), ErrTarFilesMissing)
-			}
-			return fmt.Errorf("Tar file extraction failed for file index: %d, with: %w", success, err)
-		}
-		if header.Typeflag == tar.TypeReg {
-			if name := find(filesToExtract, header.Name); name != "" {
-				outFile, err := os.OpenFile(basePath+path.Base(name), os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o777)
-				if err != nil {
-					return fmt.Errorf("Tar file extraction failed while opening file: %s, at index: %d, with: %w", name, success, err)
-				}
-				if _, err := io.Copy(outFile, tr); err != nil {
-					_ = outFile.Close()
-					return fmt.Errorf("Tar file extraction failed while copying file: %s, at index: %d, with: %w", name, success, err)
-				}
-				_ = outFile.Close()
-				success--
-			}
-		}
-	}
-	return nil
-}
-
-func find(slice []string, val string) string {
-	for _, item := range slice {
-		if item == val {
-			return item
-		}
-	}
-	return ""
 }
 
 // EnsureDefaults will ensure that if a user omits and fields in the
@@ -576,21 +504,6 @@ func (t *Tenant) GetKESEnvVars() (env []corev1.EnvVar) {
 		env = append(env, gcpAppCredentialENV)
 	}
 	return env
-}
-
-// UpdateURL returns the URL for the sha256sum location of the new binary, served at
-// overrideURL (the Operator's own update endpoint). There is no public default: the
-// upstream download site no longer serves binaries (fork note 14).
-func (t *Tenant) UpdateURL(ltag string, overrideURL string) (string, error) {
-	if overrideURL == "" {
-		return "", errors.New("no update URL: binaries are served by the Operator")
-	}
-	u, err := url.Parse(overrideURL)
-	if err != nil {
-		return "", err
-	}
-	u.Path = u.Path + "/minio." + ltag + ".sha256sum"
-	return u.String(), nil
 }
 
 // MinIOHLPodAddress similar to MinIOFQDNServiceName but returns pod hostname with port
