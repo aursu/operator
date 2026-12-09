@@ -28,8 +28,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/minio/operator/pkg/common"
-
 	"github.com/minio/operator/pkg/apis/sts.min.io/v1beta1"
 	iampolicy "github.com/minio/pkg/iam/policy"
 
@@ -40,11 +38,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"k8s.io/klog/v2"
-)
-
-// Supported remote envs
-const (
-	updatePath = "/tmp" + common.WebhookAPIUpdate + slashSeparator
 )
 
 const contextLogKey = contextKeyType("operatorlog")

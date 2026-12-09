@@ -19,10 +19,8 @@ package common
 // Constants for the webhook endpoints
 const (
 	WebhookAPIVersion        = "/webhook/v1"
-	UpgradeServerPort        = "4221"
 	WebhookDefaultPort       = "4222"
 	WebhookAPIBucketService  = WebhookAPIVersion + "/bucketsrv"
-	WebhookAPIUpdate         = WebhookAPIVersion + "/update"
 	SidecarHTTPPort          = "4224"
 	SidecarAPIVersion        = "/sidecar/v1"
 	SidecarAPIConfigEndpoint = SidecarAPIVersion + "/config"

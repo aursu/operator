@@ -28,8 +28,6 @@ import (
 
 	"github.com/minio/operator/pkg/utils"
 
-	"github.com/minio/madmin-go/v3"
-	"github.com/minio/operator/pkg/common"
 	xcerts "github.com/minio/pkg/certs"
 
 	"github.com/minio/minio-go/v7/pkg/set"
@@ -182,7 +180,6 @@ type Controller struct {
 	operatorVersion string
 
 	// HTTP Upgrade server instance
-	us *http.Server
 
 	// STS API server instance
 	sts *http.Server
@@ -293,7 +290,6 @@ func NewController(
 	}
 
 	// Initialize operator HTTP upgrade server handlers
-	controller.us = configureHTTPUpgradeServer()
 
 	// Initialize STS API server handlers
 	controller.sts = configureSTSServer(controller)
@@ -397,21 +393,7 @@ func (c *Controller) StartPodInformer(ctx context.Context) {
 	c.podInformer.Run(ctx.Done())
 }
 
-// startUpgradeServer Starts the Upgrade tenant API server and notifies the start and stop via notificationChannel returned
-func (c *Controller) startUpgradeServer() <-chan error {
-	notificationChannel := make(chan error)
-	go func() {
-		defer close(notificationChannel)
-		klog.Infof("Starting HTTP Upgrade Tenant Image server")
-		if err := c.us.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
-			// only notify on server failure, on http.ErrServerClosed the channel should be already closed
-			notificationChannel <- err
-		}
-	}()
-	return notificationChannel
-}
-
-// startUpgradeServer Starts the Upgrade tenant API server and notifies the start and stop via notificationChannel
+// startSTSAPIServer starts the STS API server and notifies its stop via notificationChannel
 func (c *Controller) startSTSAPIServer(ctx context.Context, notificationChannel chan<- *EventNotification) {
 	klog.Infof("Starting STS API server")
 
@@ -439,12 +421,6 @@ func (c *Controller) startSTSAPIServer(ctx context.Context, notificationChannel 
 // leaderRun start the Controller and the API's
 // When a new leader is elected this function is ran in the pod
 func leaderRun(ctx context.Context, c *Controller, threadiness int, notificationChannel chan *EventNotification) {
-	// we declate the channel to communicate on servers errors
-	var upgradeServerChannel <-chan error
-
-	klog.Info("Waiting for Upgrade Server to start")
-	upgradeServerChannel = c.startUpgradeServer()
-
 	// Start the informer factories to begin populating the informer caches
 	klog.Info("Starting Tenant controller")
 
@@ -489,13 +465,6 @@ func leaderRun(ctx context.Context, c *Controller, threadiness int, notification
 				klog.Errorf("STS API Server stopped: %v, going to restart", oerr.Err)
 				go c.startSTSAPIServer(ctx, notificationChannel)
 			}
-		case err := <-upgradeServerChannel:
-			if err != nil && !errors.Is(err, http.ErrServerClosed) {
-				klog.Errorf("Upgrade Server stopped: %v, going to restart", err)
-				upgradeServerChannel = c.startUpgradeServer()
-			}
-			// webserver was instructed to stop, do not attempt to restart
-			continue
 		case <-ctx.Done():
 			return
 		}
@@ -621,7 +590,6 @@ func (c *Controller) Stop() {
 	klog.Info("Stopping the minio controller webservers")
 	// Wait upto 5 secs and terminate all connections.
 	tctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	_ = c.us.Shutdown(tctx)
 	_ = c.sts.Shutdown(tctx)
 	cancel()
 
@@ -657,100 +625,6 @@ func key2NamespaceName(key string) (namespace, name string) {
 		return "", key
 	}
 	return key[:m], key[m+len(slashSeparator):]
-}
-
-func (c *Controller) updateServer(
-	ctx context.Context,
-	tenantName string,
-	tenant *miniov2.Tenant,
-	totalAvailableReplicas int32,
-	adminClnt *madmin.AdminClient,
-	updateURL string,
-) error {
-	result, err := adminClnt.ServerUpdateV2(ctx, madmin.ServerUpdateOpts{UpdateURL: updateURL})
-	if err != nil {
-		if madmin.ToErrorResponse(err).Code != "MethodNotAllowed" {
-			if _, terr := c.updateTenantStatus(ctx, tenant, err.Error(), totalAvailableReplicas); terr != nil {
-				return terr
-			}
-			// Update failed, nothing needs to be changed in the container
-			return err
-		}
-		c.recorder.Event(
-			tenant,
-			corev1.EventTypeWarning,
-			"Inplace update is disabled, falling back to performing only statefulset update.",
-			fmt.Sprintf("Tenant %s", tenant.Name),
-		)
-		return nil
-	}
-
-	reduceErrors := func(results []madmin.ServerPeerUpdateStatus) (err error) {
-		var messages []string
-		for _, status := range results {
-			if status.Err != "" {
-				messages = append(messages, fmt.Sprintf("host %v: %v", status.Host, status.Err))
-			}
-		}
-		if messages != nil {
-			err = errors.New(strings.Join(messages, ";"))
-		}
-
-		return
-	}
-
-	isUpdated := func(results []madmin.ServerPeerUpdateStatus) (bool, string, string) {
-		var currentVersion, updatedVersion string
-		for _, status := range results {
-			if updatedVersion == "" {
-				currentVersion = status.CurrentVersion
-				updatedVersion = status.UpdatedVersion
-			}
-			if status.CurrentVersion != status.UpdatedVersion {
-				return false, currentVersion, updatedVersion
-			}
-		}
-		return true, currentVersion, updatedVersion
-	}
-
-	if err := reduceErrors(result.Results); err != nil {
-		if _, terr := c.updateTenantStatus(ctx, tenant, err.Error(), totalAvailableReplicas); terr != nil {
-			return terr
-		}
-		// Update failed, nothing needs to be changed in the container
-		return err
-	}
-
-	if updated, currentVersion, updatedVersion := isUpdated(result.Results); !updated {
-		// In case the upgrade is from an older version to RELEASE.2021-07-27T02-40-15Z (which introduced
-		// MinIO server integrated with Console), we need to delete the old console deployment and service.
-		// We do this only when MinIO server is successfully updated.
-		unifiedConsoleReleaseTime, _ := miniov2.ReleaseTagToReleaseTime("RELEASE.2021-07-27T02-40-15Z")
-		newVer, err := miniov2.ReleaseTagToReleaseTime(updatedVersion)
-		if err != nil {
-			klog.Errorf("Unsupported release tag on new image, server updated but might leave dangling console deployment %v", err)
-			return err
-		}
-		consoleDeployment, err := c.deploymentLister.Deployments(tenant.Namespace).Get(tenant.ConsoleDeploymentName())
-		if unifiedConsoleReleaseTime.Before(newVer) && consoleDeployment != nil && err == nil {
-			if err := c.deleteOldConsoleDeployment(ctx, tenant, consoleDeployment.Name); err != nil {
-				return err
-			}
-		}
-		klog.Infof("Tenant '%s' MinIO updated successfully from: %s, to: %s successfully",
-			tenantName, currentVersion, updatedVersion)
-	} else {
-		msg := fmt.Sprintf(
-			"Tenant '%s' MinIO is already running the most recent version of %s",
-			tenantName,
-			currentVersion,
-		)
-		klog.Info(msg)
-		if _, terr := c.updateTenantStatus(ctx, tenant, msg, totalAvailableReplicas); terr != nil {
-			return terr
-		}
-	}
-	return nil
 }
 
 // syncHandler compares the actual state with the desired, and attempts to
@@ -967,8 +841,9 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 		return WrapResult(Result{}, err)
 	}
 
-	adminClnt, err := tenant.NewMinIOAdmin(tenantConfiguration, c.getTransport())
-	if err != nil {
+	// The admin client served MinIO's in-place update, gone with fork note
+	// 33; building one still checks that the root credentials are there.
+	if _, err := tenant.NewMinIOAdmin(tenantConfiguration, c.getTransport()); err != nil {
 		if _, uerr := c.updateTenantStatus(ctx, tenant, StatusTenantCredentialsNotSet, 0); uerr != nil {
 			return WrapResult(Result{}, uerr)
 		}
@@ -1247,57 +1122,10 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 			return WrapResult(Result{}, err)
 		}
 
-		klog.V(4).Infof("Collecting artifacts for Tenant '%s' to update MinIO from: %s, to: %s",
-			tenantName, images[0], tenant.Spec.Image)
-
-		latest, err := c.fetchArtifacts(tenant)
-		switch {
-		case errors.Is(err, miniov2.ErrTarFilesMissing):
-			// The image carries no update artifacts (no minio.minisig, as
-			// the fork's images): MinIO's in-place update cannot run, so go
-			// straight to the StatefulSet update below instead of failing
-			// this sync and taking that path only on the next one (fork
-			// note 23).
-			c.removeArtifacts()
-			klog.Infof("Tenant '%s': image %s has no update artifacts (%v); updating the StatefulSets without an in-place update",
-				tenantName, tenant.Spec.Image, err)
-			c.recorder.Event(tenant, corev1.EventTypeNormal, "InPlaceUpdateSkipped",
-				fmt.Sprintf("Image %s has no update artifacts (minio, minio.sha256sum, minio.minisig); updating the StatefulSets", tenant.Spec.Image))
-		case err != nil:
-			// Do not remove assets with errors, keep them for investigation.
-			return WrapResult(Result{}, err)
-		default:
-			defer c.removeArtifacts()
-			updateURL, err := tenant.UpdateURL(latest, fmt.Sprintf("http://operator.%s.svc.%s:%s%s",
-				miniov2.GetNSFromFile(),
-				miniov2.GetClusterDomain(),
-				common.UpgradeServerPort,
-				common.WebhookAPIUpdate,
-			))
-			if err != nil {
-				err = fmt.Errorf("Unable to get canonical update URL for Tenant '%s', failed with %v", tenantName, err)
-				if _, terr := c.updateTenantStatus(ctx, tenant, err.Error(), totalAvailableReplicas); terr != nil {
-					return WrapResult(Result{}, terr)
-				}
-
-				// Correct URL could not be obtained, not proceeding to update.
-				return WrapResult(Result{}, err)
-			}
-
-			klog.V(4).Infof("Updating Tenant %s MinIO version from: %s, to: %s -> URL: %s",
-				tenantName, tenant.Spec.Image, images[0], updateURL)
-
-			if err := c.updateServer(
-				ctx,
-				tenantName,
-				tenant,
-				totalAvailableReplicas,
-				adminClnt,
-				updateURL,
-			); err != nil {
-				return WrapResult(Result{}, err)
-			}
-		}
+		// MinIO's in-place update (ServerUpdateV2 from artifacts the
+		// Operator served) is gone: the StatefulSet rolls the new image
+		// (fork note 33).
+		klog.V(4).Infof("Tenant '%s': updating the StatefulSets from %s to %s", tenantName, images[0], tenant.Spec.Image)
 
 		for _, pool := range tenant.Spec.Pools {
 			// Now proceed to make the yaml changes for the tenant statefulset.
