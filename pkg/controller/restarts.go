@@ -588,7 +588,7 @@ func (c *Controller) setRestartStatus(ctx context.Context, tenant *miniov2.Tenan
 // room for it refuses the pod although the restart only replaces pods. The
 // quota is the last admission step: a refusal by it means everything else
 // accepted the pod. It is not an error when the restart re-creates no pod of
-// the pool with other resources than it has now (replacesPodsAlike).
+// the pool with more resources than it has now (replacesPodsWithin).
 func (c *Controller) validateRestart(ctx context.Context, view *restartView) error {
 	for _, name := range sortedNames(view.desired) {
 		pod := checkPod(view.desired[name])
@@ -598,8 +598,8 @@ func (c *Controller) validateRestart(ctx context.Context, view *restartView) err
 		if err == nil {
 			continue
 		}
-		if quotaExceeded(err) && replacesPodsAlike(view, name) {
-			klog.V(2).Infof("restart of StatefulSet %s/%s: the quota has no room for one more pod; the restart replaces pods with the same resources: %v",
+		if quotaExceeded(err) && replacesPodsWithin(view, name) {
+			klog.V(2).Infof("restart of StatefulSet %s/%s: the quota has no room for one more pod; the restart replaces pods within the resources they have: %v",
 				pod.Namespace, name, err)
 			continue
 		}
@@ -614,16 +614,16 @@ func quotaExceeded(err error) bool {
 	return k8serrors.IsForbidden(err) && strings.Contains(err.Error(), "exceeded quota")
 }
 
-// replacesPodsAlike reports whether the restart re-creates the pods of the
-// pool StatefulSet name with the resources they have now: every outdated pod
-// of it was created from a template with the same resource requirements as
-// the new one. Then the namespace's quota usage is the same after it.
-func replacesPodsAlike(view *restartView, name string) bool {
+// replacesPodsWithin reports whether the restart re-creates the pods of the
+// pool StatefulSet name within the resources they have now: every outdated
+// pod of it was created from a template that counts at least as much against
+// a quota as the new one (resourcesWithin). Then the namespace's quota usage
+// does not grow by the restart.
+func replacesPodsWithin(view *restartView, name string) bool {
 	desired := view.desired[name]
 	if desired == nil {
 		return false
 	}
-	want := podResources(&desired.Spec.Template)
 	for _, s := range view.states {
 		if s.Class == restarts.ClassNone {
 			continue
@@ -631,28 +631,62 @@ func replacesPodsAlike(view *restartView, name string) bool {
 		if ss := statefulSetOf(view, s.Pod); ss == nil || ss.Name != name {
 			continue
 		}
-		if s.Template == nil || !equality.Semantic.DeepEqual(podResources(s.Template), want) {
+		if s.Template == nil || !resourcesWithin(&desired.Spec.Template, s.Template) {
 			return false
 		}
 	}
 	return true
 }
 
-// podResources is what a quota counts of a pod template: the resource
-// requirements of every container, the pod overhead and the runtime class.
-func podResources(template *corev1.PodTemplateSpec) map[string]interface{} {
-	resources := map[string]interface{}{
-		"overhead": template.Spec.Overhead,
-		"runtime":  template.Spec.RuntimeClassName,
-		"priority": template.Spec.PriorityClassName,
+// resourcesWithin reports whether a pod from the template want counts no
+// more against a quota than a pod from have:
+//   - the same overhead, runtime class and priority class (a priority class
+//     can select another quota scope);
+//   - the same containers and init containers, each with the same requests
+//     and limits set, none of them higher.
+//
+// A request or limit set on one side only is not within: a limit range may
+// fill in a default, and a quota may require it.
+func resourcesWithin(want, have *corev1.PodTemplateSpec) bool {
+	if !equality.Semantic.DeepEqual(want.Spec.Overhead, have.Spec.Overhead) ||
+		!equality.Semantic.DeepEqual(want.Spec.RuntimeClassName, have.Spec.RuntimeClassName) ||
+		want.Spec.PriorityClassName != have.Spec.PriorityClassName {
+		return false
 	}
-	for _, ctr := range template.Spec.InitContainers {
-		resources["init/"+ctr.Name] = ctr.Resources
+	return containersWithin(want.Spec.InitContainers, have.Spec.InitContainers) &&
+		containersWithin(want.Spec.Containers, have.Spec.Containers)
+}
+
+func containersWithin(want, have []corev1.Container) bool {
+	if len(want) != len(have) {
+		return false
 	}
-	for _, ctr := range template.Spec.Containers {
-		resources["container/"+ctr.Name] = ctr.Resources
+	byName := make(map[string]corev1.ResourceRequirements, len(have))
+	for _, ctr := range have {
+		byName[ctr.Name] = ctr.Resources
 	}
-	return resources
+	for _, ctr := range want {
+		h, ok := byName[ctr.Name]
+		if !ok || !quantitiesWithin(ctr.Resources.Requests, h.Requests) || !quantitiesWithin(ctr.Resources.Limits, h.Limits) {
+			return false
+		}
+	}
+	return true
+}
+
+// quantitiesWithin reports whether want and have set the same resources and
+// none of want is above have.
+func quantitiesWithin(want, have corev1.ResourceList) bool {
+	if len(want) != len(have) {
+		return false
+	}
+	for name, q := range want {
+		h, ok := have[name]
+		if !ok || q.Cmp(h) > 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // checkPod is the pod the StatefulSet would create as its first replica,
