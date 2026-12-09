@@ -77,3 +77,4 @@ A release `v7.1.1-aursu.<N>` is a pull request, then a tag; the tag starts
 | 30 | [Fixes after a second review: pool removal, a broken pod, the sources snapshot, an empty root password](notes/30-review-02-fixes.md) |
 | 31 | [In-place image patch building blocks](notes/31-in-place-patch-building-blocks.md) |
 | 32 | [The Operator patches images in place: a new MinIO image, an Operator upgrade](notes/32-in-place-image-patch.md) |
+| 34 | [The release workflow reads `--version` without a pipe](notes/34-version-stamp-no-pipe.md) |

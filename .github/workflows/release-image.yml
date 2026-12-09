@@ -135,7 +135,11 @@ jobs:
           NAME: ${{ matrix.name }}
         run: |
           set -euo pipefail
-          version="$(docker run --rm "$TEST_TAG" --version | head -n 1)"
+          # --version prints one line in one write (minio/cli's VersionPrinter):
+          # read it whole. With "| head -n 1" the writer could get EPIPE after
+          # head exits, and pipefail would fail the step; a second line now
+          # fails the comparison instead (fork note 34).
+          version="$(docker run --rm "$TEST_TAG" --version)"
           echo "$version"
           expected_version="(dev)"
           [[ -z $RELEASE ]] || expected_version="${RELEASE#v}"
