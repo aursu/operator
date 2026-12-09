@@ -429,18 +429,37 @@ func TestValidateRestartQuota(t *testing.T) {
 		p.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(ss, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}
 		return p
 	}
-	old := restartTemplate("minio:v1")
-	bigger := restartTemplate("minio:v2")
-	bigger.Spec.Containers[0].Resources.Requests = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")}
+	sized := func(cpu, memory, limitCPU string) corev1.PodTemplateSpec {
+		tmpl := restartTemplate("minio:v2")
+		tmpl.Spec.Containers[0].Resources = corev1.ResourceRequirements{
+			Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpu), corev1.ResourceMemory: resource.MustParse(memory)},
+		}
+		if limitCPU != "" {
+			tmpl.Spec.Containers[0].Resources.Limits = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(limitCPU)}
+		}
+		return tmpl
+	}
+	old := sized("1", "2Gi", "2")
+	old.Spec.Containers[0].Image = "minio:v1"
+	withPriority := sized("1", "2Gi", "2")
+	withPriority.Spec.PriorityClassName = "storage-critical"
+	withGPU := sized("1", "2Gi", "2")
+	withGPU.Spec.Containers[0].Resources.Requests["nvidia.com/gpu"] = resource.MustParse("1")
 	for _, tt := range []struct {
 		name    string
 		desired corev1.PodTemplateSpec
 		refusal error
 		wantErr bool
 	}{
-		{"accepted", restartTemplate("minio:v2"), nil, false},
-		{"quota full, same resources", restartTemplate("minio:v2"), quotaError(), false},
-		{"quota full, more resources", bigger, quotaError(), true},
+		{"accepted", sized("2", "4Gi", "4"), nil, false},
+		{"quota full, same resources", sized("1", "2Gi", "2"), quotaError(), false},
+		{"quota full, more resources", sized("2", "2Gi", "2"), quotaError(), true},
+		// lowering the requests frees quota: the restart needs no room
+		{"quota full, fewer resources", sized("500m", "1Gi", "1"), quotaError(), false},
+		{"quota full, less cpu but more memory", sized("500m", "4Gi", "2"), quotaError(), true},
+		{"quota full, a resource added", withGPU, quotaError(), true},
+		{"quota full, a limit removed", sized("1", "2Gi", ""), quotaError(), true},
+		{"quota full, another priority class", withPriority, quotaError(), true},
 		{"refused by a policy", restartTemplate("minio:v2"), k8serrors.NewForbidden(schema.GroupResource{Resource: "pods"}, "x", errors.New("violates PodSecurity")), true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

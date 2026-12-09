@@ -188,8 +188,10 @@ stay, as for any StatefulSet.
 
 **With a ResourceQuota in the tenant's namespace.** The dry run asks for one pod
 more than the tenant has. A quota with no room for it does not stop a restart
-that leaves the pods' resource requests as they are; one that raises them needs
-the room (`Failed`, `RestartValidationFailed`). An image change also needs room
+that leaves the pods' requests and limits as they are or lowers them ([note
+35](notes/35-restart-quota-lower-requests.md)). One that raises any of them, adds
+one, removes one or changes the priority class needs the room (`Failed`,
+`RestartValidationFailed`). An image change also needs room
 for the pods that pull the image first (the MinIO image, the sidecar image, or
 both), one per node, 100m CPU and 128Mi each, for as long as the pull takes (`Failed`, `RestartPrePullRefused` otherwise). `status.restart` shows the target, the class,
 the phase (`Blocked`, `PrePulling`, `Applying`, `Failed`, `Done`) and the pods
