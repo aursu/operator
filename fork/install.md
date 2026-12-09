@@ -237,6 +237,44 @@ Operator holds such a restart (`Blocked`, `OrderedReadyWithProbe`); with
 `RollingUpdate` (the annotation above) the roll stops at the first pod. Use
 `Parallel`, and keep `spec.readiness` empty (the default).
 
+**A restart held by `OrderedReadyWithProbe`.** What you see:
+
+```sh
+kubectl -n <ns> get tenant <tenant> -o jsonpath='{.status.restart.phase} {.status.restart.blockedBy}{"\n"}'
+# Blocked ["OrderedReadyWithProbe"]
+kubectl -n <ns> get events --field-selector reason=RestartBlocked
+# ... StatefulSet <tenant>-pool-0 is OrderedReady and the MinIO container has a readiness or startup probe
+```
+
+It comes with a change of the MinIO image or of the configuration, on a tenant
+whose pools are `OrderedReady` (`spec.podManagementPolicy`) and whose MinIO
+container has a probe (`spec.readiness` or `spec.startup`). Such a change restarts
+every server at once. An image is patched into the running pods, but a pod that
+cannot be patched is deleted. With every pod deleted, `OrderedReady` creates
+pod 1 only once pod 0 is Ready, and pod 0 is Ready only once half of its peers run.
+Nothing would move, so the Operator does not start such a restart.
+
+To let it go on, move the tenant to `Parallel`:
+
+```sh
+kubectl -n <ns> patch tenant <tenant> --type=merge -p '{"spec":{"podManagementPolicy":"Parallel"}}'
+```
+
+A StatefulSet cannot change its policy in place. The Operator deletes each pool's
+StatefulSet with its pods orphaned and creates it again with `Parallel`. The new
+StatefulSet takes over the running pods: nothing restarts by this (event
+`StatefulSetRecreated`, [note 20](notes/20-pool-statefulset-recreate.md)). Then the
+held restart goes on by itself. Check the policy:
+
+```sh
+kubectl -n <ns> get statefulsets -l v1.min.io/tenant=<tenant> \
+  -o jsonpath='{range .items[*]}{.metadata.name} {.spec.podManagementPolicy}{"\n"}{end}'
+```
+
+Removing the probe instead also unblocks it, but that is a change of the pod
+template too. Moving to `Parallel` is the simpler fix, and it keeps the next image
+or configuration change free of the problem.
+
 ## Changing the configuration
 
 The Operator renders each server's `config.env` itself, from the Tenant, the
