@@ -69,10 +69,6 @@ const (
 	restartFailedRequeue     = 60 * time.Second
 	restartProgressRequeue   = 2 * time.Second
 	restartStorageInfoWindow = 10 * time.Second
-
-	// restartStatusAttempts is how often a write of status.restart is tried
-	// on conflicts, each time on a fresh read.
-	restartStatusAttempts = 5
 )
 
 // restartPool is one pool of a tenant as the sync sees it.
@@ -603,40 +599,21 @@ func (c *Controller) setRestartStatus(ctx context.Context, tenant *miniov2.Tenan
 	if equality.Semantic.DeepEqual(tenant.Status.Restart, rs) {
 		return tenant, nil
 	}
-	base := tenant
-	for attempt := 0; ; attempt++ {
-		update := base.DeepCopy()
-		update.Spec = miniov2.TenantSpec{}
-		update.Status.Restart = rs
-		t, err := c.minioClientSet.MinioV2().Tenants(base.Namespace).UpdateStatus(ctx, update, metav1.UpdateOptions{})
-		if err == nil {
-			t.EnsureDefaults()
-			*tenant = *t
-			if old != nil && old.Phase == miniov2.RestartPhasePrePulling && (phase != miniov2.RestartPhasePrePulling || old.Target != view.target) {
-				// The pre-pull is over: the templates are written, the restart
-				// is held or refused, or another change replaced it. Its pods
-				// would otherwise stay, a failing one in ImagePullBackOff with
-				// its share of the quota (fork note 42).
-				if err := c.deletePrePullPods(ctx, tenant); err != nil {
-					return tenant, err
-				}
-			}
-			return tenant, nil
-		}
-		// Other writers of the status (the health check writes every second
-		// while the tenant is not green) can win more than one round; a
-		// restart status lost here kept the tenant Applying until the
-		// queue's backoff ran out (fork note 41).
-		if !k8serrors.IsConflict(err) || attempt >= restartStatusAttempts-1 {
+	if _, err := c.writeTenantStatus(ctx, tenant, true, func(status *miniov2.TenantStatus) {
+		status.Restart = rs
+	}); err != nil {
+		return tenant, err
+	}
+	if old != nil && old.Phase == miniov2.RestartPhasePrePulling && (phase != miniov2.RestartPhasePrePulling || old.Target != view.target) {
+		// The pre-pull is over: the templates are written, the restart is
+		// held or refused, or another change replaced it. Its pods would
+		// otherwise stay, a failing one in ImagePullBackOff with its share of
+		// the quota (fork note 42).
+		if err := c.deletePrePullPods(ctx, tenant); err != nil {
 			return tenant, err
-		}
-		if base, err = c.minioClientSet.MinioV2().Tenants(tenant.Namespace).Get(ctx, tenant.Name, metav1.GetOptions{}); err != nil {
-			return tenant, err
-		}
-		if base.Generation != tenant.Generation {
-			return tenant, errTenantChanged
 		}
 	}
+	return tenant, nil
 }
 
 // clearRestartStatus removes status.restart and the pre-pull pods of a tenant
@@ -650,24 +627,10 @@ func (c *Controller) clearRestartStatus(ctx context.Context, tenant *miniov2.Ten
 	if err := c.deletePrePullPods(ctx, tenant); err != nil {
 		return tenant, err
 	}
-	base := tenant
-	for attempt := 0; ; attempt++ {
-		update := base.DeepCopy()
-		update.Spec = miniov2.TenantSpec{}
-		update.Status.Restart = nil
-		t, err := c.minioClientSet.MinioV2().Tenants(base.Namespace).UpdateStatus(ctx, update, metav1.UpdateOptions{})
-		if err == nil {
-			t.EnsureDefaults()
-			*tenant = *t
-			return tenant, nil
-		}
-		if !k8serrors.IsConflict(err) || attempt >= 4 {
-			return tenant, err
-		}
-		if base, err = c.minioClientSet.MinioV2().Tenants(tenant.Namespace).Get(ctx, tenant.Name, metav1.GetOptions{}); err != nil {
-			return tenant, err
-		}
-	}
+	// whatever the spec is now, the restart is not the Operator's any more
+	return c.writeTenantStatus(ctx, tenant, false, func(status *miniov2.TenantStatus) {
+		status.Restart = nil
+	})
 }
 
 // validateRestart asks the API server, without writing, whether a pod from

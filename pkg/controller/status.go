@@ -246,3 +246,38 @@ func (c *Controller) updateTenantSyncVersionWithRetry(ctx context.Context, tenan
 	}
 	return t, nil
 }
+
+// statusWriteAttempts is how often writeTenantStatus tries a write on
+// conflicts, each time on a fresh read.
+const statusWriteAttempts = 5
+
+// writeTenantStatus writes the tenant's status with mutate applied: to the
+// tenant as the caller has it, and after a conflict to a fresh read of it, up
+// to statusWriteAttempts times. Other writers of the status (the health check
+// writes every second while a tenant is not green) can win more than one
+// round (fork note 41). With checkGeneration, a fresh read whose generation
+// differs from the caller's gives errTenantChanged: the caller decided for an
+// older spec. On success *tenant is the tenant as written (fork note 47).
+func (c *Controller) writeTenantStatus(ctx context.Context, tenant *miniov2.Tenant, checkGeneration bool, mutate func(*miniov2.TenantStatus)) (*miniov2.Tenant, error) {
+	base := tenant
+	for attempt := 0; ; attempt++ {
+		update := base.DeepCopy()
+		update.Spec = miniov2.TenantSpec{}
+		mutate(&update.Status)
+		t, err := c.minioClientSet.MinioV2().Tenants(base.Namespace).UpdateStatus(ctx, update, metav1.UpdateOptions{})
+		if err == nil {
+			t.EnsureDefaults()
+			*tenant = *t
+			return tenant, nil
+		}
+		if !k8serrors.IsConflict(err) || attempt >= statusWriteAttempts-1 {
+			return tenant, err
+		}
+		if base, err = c.minioClientSet.MinioV2().Tenants(tenant.Namespace).Get(ctx, tenant.Name, metav1.GetOptions{}); err != nil {
+			return tenant, err
+		}
+		if checkGeneration && base.Generation != tenant.Generation {
+			return tenant, errTenantChanged
+		}
+	}
+}

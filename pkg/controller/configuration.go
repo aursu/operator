@@ -212,27 +212,9 @@ func (c *Controller) setConfigurationStatus(ctx context.Context, tenant *miniov2
 	if equality.Semantic.DeepEqual(tenant.Status.Configuration, status) {
 		return tenant, nil
 	}
-	base := tenant
-	for attempt := 0; ; attempt++ {
-		update := base.DeepCopy()
-		update.Spec = miniov2.TenantSpec{}
-		update.Status.Configuration = status
-		t, err := c.minioClientSet.MinioV2().Tenants(base.Namespace).UpdateStatus(ctx, update, metav1.UpdateOptions{})
-		if err == nil {
-			t.EnsureDefaults()
-			*tenant = *t
-			return tenant, nil
-		}
-		if !k8serrors.IsConflict(err) || attempt > 0 {
-			return tenant, err
-		}
-		if base, err = c.minioClientSet.MinioV2().Tenants(tenant.Namespace).Get(ctx, tenant.Name, metav1.GetOptions{}); err != nil {
-			return tenant, err
-		}
-		if base.Generation != tenant.Generation {
-			return tenant, errTenantChanged
-		}
-	}
+	return c.writeTenantStatus(ctx, tenant, true, func(s *miniov2.TenantStatus) {
+		s.Configuration = status
+	})
 }
 
 // configurationSettle is how long a change of a tenant's Secret waits before
