@@ -1051,8 +1051,16 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 	}
 
 	// wait here until all pools are initialized, so we can continue with updating versions and the existingSS resources.
+	// A pool taken out of the spec before it was initialized does not hold the
+	// sync: syncRestarts brings the remaining pools to the template without it,
+	// then removePools deletes it (fork note 38). Waiting for it would hold the
+	// tenant for good.
+	removed := make(map[string]bool, len(poolsRemoved))
+	for _, name := range poolsRemoved {
+		removed[name] = true
+	}
 	for _, poolStatus := range tenant.Status.Pools {
-		if poolStatus.State != miniov2.PoolInitialized && !expanding {
+		if poolStatus.State != miniov2.PoolInitialized && !expanding && !removed[poolStatus.SSName] {
 			// at least 1 is not initialized, stop here until they all are.
 			return WrapResult(Result{}, errors.New("Waiting for all pools to initialize"))
 		}
