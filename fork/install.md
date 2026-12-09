@@ -287,7 +287,8 @@ pod that restarts gets it again, whatever the sources hold by then.
 
 - **A change of the Tenant** (`spec.env`, pools, domains, KES, a new `valueFrom`
   reference, another configuration Secret) applies at once: every server
-  restarts.
+  restarts. So does an `optional` reference made required, with the value its
+  key has by then ([note 36](notes/36-config-required-reference.md)).
 - **A change in a Secret** (the configuration Secret, a Secret behind a
   `valueFrom`; for example a rotation by External Secrets) is not applied by
   itself. About 10 s after it, the Operator renders the new configuration and
