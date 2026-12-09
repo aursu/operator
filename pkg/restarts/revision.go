@@ -59,6 +59,19 @@ func TemplateFromRevision(revision *appsv1.ControllerRevision) (*corev1.PodTempl
 	return patch.Spec.Template, nil
 }
 
+// RevisionMatches reports whether the ControllerRevision revision records
+// the desired pod template, after defaulting. A pod is labeled with a
+// pool's update revision without being re-created (an in-place patch, a
+// metadata patch) only when it does: a StatefulSet whose controller has not
+// caught up yet must not have its older revision stamped on a pod.
+func RevisionMatches(revision *appsv1.ControllerRevision, desired *corev1.PodTemplateSpec) (bool, error) {
+	template, err := TemplateFromRevision(revision)
+	if err != nil {
+		return false, err
+	}
+	return Classify(template, desired) == ClassNone, nil
+}
+
 // TargetHash returns the hash of the desired pod templates of all pools of a
 // tenant, keyed by StatefulSet name. It is the target of a restart: recorded
 // on the tenant status and on each pool StatefulSet, so that a restart is

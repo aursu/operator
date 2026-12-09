@@ -161,11 +161,11 @@ func (c *Controller) syncRestarts(ctx context.Context, tenant *miniov2.Tenant, p
 					fmt.Sprintf("The new pod template is not accepted: %v", err))
 			}
 		}
-		if image, nodes := prePullNeeded(view); len(nodes) > 0 {
-			done, message, err := c.prePull(ctx, tenant, view, image, nodes)
+		if images, nodes := prePullNeeded(view); len(nodes) > 0 {
+			done, message, err := c.prePull(ctx, tenant, view, images, nodes)
 			if k8serrors.IsForbidden(err) {
 				return c.restartFailed(ctx, tenant, view, "RestartPrePullRefused",
-					fmt.Sprintf("The pods that pull %s before the restart are not accepted: %v", image, err))
+					fmt.Sprintf("The pods that pull %s before the restart are not accepted: %v", prePullNames(images), err))
 			}
 			if err != nil {
 				return 0, err
@@ -173,7 +173,7 @@ func (c *Controller) syncRestarts(ctx context.Context, tenant *miniov2.Tenant, p
 			if !done {
 				if !prePulling {
 					c.recorder.Event(tenant, corev1.EventTypeNormal, "RestartPrePulling",
-						fmt.Sprintf("Pulling %s on %d nodes before the restart to %s", image, len(nodes), view.target))
+						fmt.Sprintf("Pulling %s on %d nodes before the restart to %s", prePullNames(images), len(nodes), view.target))
 				}
 				if !prePulling || message != status.Message {
 					if _, err := c.setRestartStatus(ctx, tenant, view, miniov2.RestartPhasePrePulling, nil, message); err != nil {
@@ -633,10 +633,33 @@ func checkPod(ss *appsv1.StatefulSet) *corev1.Pod {
 	return pod
 }
 
-// prePullNeeded returns the new MinIO image and the nodes it must be pulled
-// on before the restart: the nodes of the outdated pods whose revision runs
-// another image. None when the pull policy is Never.
-func prePullNeeded(view *restartView) (string, []string) {
+// prePullImage is an image a pre-pull pod pulls: the container of the pod
+// template it is the new image of, and a command that ends at once in it.
+type prePullImage struct {
+	container string
+	image     string
+	command   []string
+	args      []string
+}
+
+// minioPrePull pulls the MinIO image.
+func minioPrePull(image string) prePullImage {
+	return prePullImage{container: miniov2.MinIOServerName, image: image, command: []string{"minio"}, args: []string{"--version"}}
+}
+
+// prePullNames lists the images, for the status and the events.
+func prePullNames(images []prePullImage) string {
+	names := make([]string, 0, len(images))
+	for _, img := range images {
+		names = append(names, img.image)
+	}
+	return strings.Join(names, ", ")
+}
+
+// prePullNeeded returns the new images and the nodes they must be pulled on
+// before the restart: the new MinIO image, on the nodes of the outdated pods
+// whose revision runs another image. None when the pull policy is Never.
+func prePullNeeded(view *restartView) ([]prePullImage, []string) {
 	var image string
 	var policy corev1.PullPolicy
 	for _, name := range sortedNames(view.desired) {
@@ -648,7 +671,7 @@ func prePullNeeded(view *restartView) (string, []string) {
 		break
 	}
 	if image == "" || policy == corev1.PullNever {
-		return "", nil
+		return nil, nil
 	}
 	nodes := map[string]bool{}
 	for _, s := range view.states {
@@ -664,7 +687,7 @@ func prePullNeeded(view *restartView) (string, []string) {
 		names = append(names, node)
 	}
 	sort.Strings(names)
-	return image, names
+	return []prePullImage{minioPrePull(image)}, names
 }
 
 func minioImage(template *corev1.PodTemplateSpec) string {
@@ -679,17 +702,35 @@ func minioImage(template *corev1.PodTemplateSpec) string {
 	return ""
 }
 
-// prePullPod is a pod that pulls image on node and exits.
-func prePullPod(tenant *miniov2.Tenant, template *corev1.PodTemplateSpec, target, image, node string) *corev1.Pod {
+// prePullPod is a pod that pulls images on node and exits: one container per
+// image, with the security context of the template's container it is the
+// new image of.
+func prePullPod(tenant *miniov2.Tenant, template *corev1.PodTemplateSpec, target string, images []prePullImage, node string) *corev1.Pod {
 	limits := corev1.ResourceList{
 		corev1.ResourceCPU:    resource.MustParse("100m"),
 		corev1.ResourceMemory: resource.MustParse("128Mi"),
 	}
-	var securityContext *corev1.SecurityContext
-	for _, ctr := range template.Spec.Containers {
-		if ctr.Name == miniov2.MinIOServerName && ctr.SecurityContext != nil {
-			securityContext = ctr.SecurityContext.DeepCopy()
+	containers := make([]corev1.Container, 0, len(images))
+	for i, img := range images {
+		var securityContext *corev1.SecurityContext
+		for _, ctr := range template.Spec.Containers {
+			if ctr.Name == img.container && ctr.SecurityContext != nil {
+				securityContext = ctr.SecurityContext.DeepCopy()
+			}
 		}
+		name := "pull"
+		if i > 0 {
+			name = fmt.Sprintf("pull-%d", i)
+		}
+		containers = append(containers, corev1.Container{
+			Name:            name,
+			Image:           img.image,
+			ImagePullPolicy: corev1.PullIfNotPresent,
+			Command:         img.command,
+			Args:            img.args,
+			SecurityContext: securityContext,
+			Resources:       corev1.ResourceRequirements{Requests: limits, Limits: limits},
+		})
 	}
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
@@ -714,15 +755,7 @@ func prePullPod(tenant *miniov2.Tenant, template *corev1.PodTemplateSpec, target
 			AutomountServiceAccountToken: new(bool),
 			// the node already runs a server of the tenant
 			Tolerations: []corev1.Toleration{{Operator: corev1.TolerationOpExists}},
-			Containers: []corev1.Container{{
-				Name:            "pull",
-				Image:           image,
-				ImagePullPolicy: corev1.PullIfNotPresent,
-				Command:         []string{"minio"},
-				Args:            []string{"--version"},
-				SecurityContext: securityContext,
-				Resources:       corev1.ResourceRequirements{Requests: limits, Limits: limits},
-			}},
+			Containers:  containers,
 		},
 	}
 }
@@ -744,11 +777,11 @@ const (
 )
 
 // prePull makes sure a pre-pull pod of the target is on every node of nodes
-// and reports whether each has pulled the image. Until then message names
+// and reports whether each has pulled the images. Until then message names
 // the pods that fail or take long. A pod that failed without pulling is
 // replaced after prePullRetry; one whose node is gone is deleted by the pod
 // garbage collector, and its node is no longer in nodes.
-func (c *Controller) prePull(ctx context.Context, tenant *miniov2.Tenant, view *restartView, image string, nodes []string) (bool, string, error) {
+func (c *Controller) prePull(ctx context.Context, tenant *miniov2.Tenant, view *restartView, images []prePullImage, nodes []string) (bool, string, error) {
 	list, err := c.kubeClientSet.CoreV1().Pods(tenant.Namespace).List(ctx, metav1.ListOptions{
 		LabelSelector: labels.Set{prePullLabel: tenant.Name, miniov2.RestartTargetAnnotation: view.target}.String(),
 	})
@@ -775,7 +808,7 @@ func (c *Controller) prePull(ctx context.Context, tenant *miniov2.Tenant, view *
 		if pod != nil {
 			continue
 		}
-		pod = prePullPod(tenant, template, view.target, image, node)
+		pod = prePullPod(tenant, template, view.target, images, node)
 		if _, err := c.kubeClientSet.CoreV1().Pods(tenant.Namespace).Create(ctx, pod, metav1.CreateOptions{}); err != nil && !k8serrors.IsAlreadyExists(err) {
 			return false, "", fmt.Errorf("pre-pull pod %s: %w", pod.Name, err)
 		}
@@ -784,15 +817,18 @@ func (c *Controller) prePull(ctx context.Context, tenant *miniov2.Tenant, view *
 	return done, message, nil
 }
 
-// prePullPulled reports whether the pod's container ran, whatever its exit
-// code: the image is on the node.
+// prePullPulled reports whether every container of the pod ran, whatever
+// its exit code: every image is on the node.
 func prePullPulled(pod *corev1.Pod) bool {
+	if len(pod.Status.ContainerStatuses) < len(pod.Spec.Containers) || len(pod.Status.ContainerStatuses) == 0 {
+		return false
+	}
 	for _, status := range pod.Status.ContainerStatuses {
-		if status.State.Terminated != nil || status.State.Running != nil {
-			return true
+		if status.State.Terminated == nil && status.State.Running == nil {
+			return false
 		}
 	}
-	return false
+	return true
 }
 
 // prePullFailed reports whether the pod ended without pulling: its node's
@@ -801,7 +837,7 @@ func prePullFailed(pod *corev1.Pod) bool {
 	return pod.Status.Phase == corev1.PodFailed && !prePullPulled(pod)
 }
 
-// prePullProgress reports whether a pre-pull pod has pulled the image on
+// prePullProgress reports whether a pre-pull pod has pulled the images on
 // every node of nodes, and names the pods that fail or take long.
 func prePullProgress(pods []corev1.Pod, nodes []string, now time.Time) (bool, string) {
 	byNode := map[string]*corev1.Pod{}

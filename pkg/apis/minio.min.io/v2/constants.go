@@ -80,6 +80,13 @@ const RestartsStatefulSet = "statefulset"
 // StatefulSet and on each pod brought to it.
 const RestartTargetAnnotation = "v1.min.io/restart-target"
 
+// RestartPatchedAnnotation on a pod records the in-place image patch of an
+// Operator-driven restart: the target the pod was patched for and the ID of
+// each container the patch restarts, as it was before the patch. The
+// Operator counts the pod as brought to the target only once each of those
+// containers runs under another ID (fork note 31).
+const RestartPatchedAnnotation = "v1.min.io/restart-patched"
+
 // ApplyConfigurationAnnotation on a Tenant confirms a change of the
 // tenant's Secrets: its value is the hash of the configuration that change
 // gives, as status.configuration.pending reports it. Any other value applies

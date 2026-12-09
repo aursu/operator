@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -139,9 +140,9 @@ func TestPrePullNeeded(t *testing.T) {
 			{Pod: readyPod("p6", "node-e"), Template: nil, Class: restarts.ClassServers},
 		},
 	}
-	image, nodes := prePullNeeded(view)
-	if image != "minio:v2" || !reflect.DeepEqual(nodes, []string{"node-a", "node-b", "node-e"}) {
-		t.Errorf("prePullNeeded() = %s %v", image, nodes)
+	images, nodes := prePullNeeded(view)
+	if !reflect.DeepEqual(images, []prePullImage{minioPrePull("minio:v2")}) || !reflect.DeepEqual(nodes, []string{"node-a", "node-b", "node-e"}) {
+		t.Errorf("prePullNeeded() = %v %v", images, nodes)
 	}
 
 	never := restartSS("t1-pool-0", "minio:v2")
@@ -156,7 +157,7 @@ func TestPrePullPod(t *testing.T) {
 	tenant := &miniov2.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "t1", Namespace: "ns", UID: "tenant-uid"}}
 	template := restartTemplate("minio:v2")
 	template.Spec.Containers[0].SecurityContext = &corev1.SecurityContext{RunAsNonRoot: new(bool)}
-	pod := prePullPod(tenant, &template, "0123456789abcdef", "minio:v2", "node-a")
+	pod := prePullPod(tenant, &template, "0123456789abcdef", []prePullImage{minioPrePull("minio:v2")}, "node-a")
 
 	// named after the node, so that a sync finds the pod of a node again
 	// whatever the other nodes are
@@ -187,6 +188,24 @@ func TestPrePullPod(t *testing.T) {
 	}
 	if ctr.Resources.Limits.Memory().IsZero() || ctr.Resources.Requests.Cpu().IsZero() {
 		t.Errorf("no resources: %v", ctr.Resources)
+	}
+	if !reflect.DeepEqual(ctr.Command, []string{"minio"}) || !reflect.DeepEqual(ctr.Args, []string{"--version"}) {
+		t.Errorf("command %v %v", ctr.Command, ctr.Args)
+	}
+
+	// one container per image, each with the security context of the
+	// container it is the new image of
+	template.Spec.Containers[1].SecurityContext = &corev1.SecurityContext{ReadOnlyRootFilesystem: new(bool)}
+	pod = prePullPod(tenant, &template, "0123456789abcdef", []prePullImage{
+		minioPrePull("minio:v2"),
+		{container: "sidecar", image: "operator-sidecar:v2", args: []string{"--version"}},
+	}, "node-a")
+	if len(pod.Spec.Containers) != 2 || pod.Spec.Containers[0].Name == pod.Spec.Containers[1].Name {
+		t.Fatalf("containers %v", pod.Spec.Containers)
+	}
+	second := pod.Spec.Containers[1]
+	if second.Image != "operator-sidecar:v2" || second.Command != nil || second.SecurityContext == nil || second.SecurityContext.ReadOnlyRootFilesystem == nil {
+		t.Errorf("second container %+v", second)
 	}
 }
 
@@ -430,16 +449,30 @@ func TestValidateRestartQuota(t *testing.T) {
 	}
 }
 
-func prePullTestPod(node string, age time.Duration, phase corev1.PodPhase, reason string, state corev1.ContainerState) corev1.Pod {
+// prePullTestPod is a pre-pull pod with one container per state; a zero
+// state is a container the kubelet has not reported yet.
+func prePullTestPod(node string, age time.Duration, phase corev1.PodPhase, reason string, states ...corev1.ContainerState) corev1.Pod {
 	pod := corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: "pull-" + node, CreationTimestamp: metav1.NewTime(time.Now().Add(-age))},
 		Spec:       corev1.PodSpec{NodeName: node},
 		Status:     corev1.PodStatus{Phase: phase, Reason: reason},
 	}
-	if state != (corev1.ContainerState{}) {
-		pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "pull", State: state}}
+	for i, state := range states {
+		name := fmt.Sprintf("pull-%d", i)
+		pod.Spec.Containers = append(pod.Spec.Containers, corev1.Container{Name: name})
+		if state != (corev1.ContainerState{}) {
+			pod.Status.ContainerStatuses = append(pod.Status.ContainerStatuses, corev1.ContainerStatus{Name: name, State: state})
+		}
 	}
 	return pod
+}
+
+// prePullTestPodN is a pre-pull pod of n containers of which only the first
+// is reported, in state.
+func prePullTestPodN(node string, n int, state corev1.ContainerState) corev1.Pod {
+	states := make([]corev1.ContainerState, n)
+	states[0] = state
+	return prePullTestPod(node, time.Second, corev1.PodPending, "", states...)
 }
 
 // The pre-pull is done when a pod has run on every node that needs the
@@ -470,6 +503,9 @@ func TestPrePullProgress(t *testing.T) {
 		{"cannot pull", []corev1.Pod{prePullTestPod("a", time.Second, corev1.PodPending, "", backoff)}, []string{"a"}, false, []string{"ImagePullBackOff"}},
 		{"starting", []corev1.Pod{prePullTestPod("a", time.Minute, corev1.PodPending, "", creating)}, []string{"a"}, false, nil},
 		{"not started for long", []corev1.Pod{prePullTestPod("a", 7*time.Minute, corev1.PodPending, "", none)}, []string{"a"}, false, []string{"not started for 7m"}},
+		{"one of two images pulled", []corev1.Pod{prePullTestPod("a", time.Second, corev1.PodPending, "", ran, backoff)}, []string{"a"}, false, []string{"ImagePullBackOff"}},
+		{"two images, one not reported yet", []corev1.Pod{prePullTestPodN("a", 2, ran)}, []string{"a"}, false, nil},
+		{"both images pulled", []corev1.Pod{prePullTestPod("a", time.Second, corev1.PodFailed, "", ran, ran)}, []string{"a"}, true, nil},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			done, message := prePullProgress(tt.pods, tt.nodes, time.Now())
@@ -496,13 +532,13 @@ func TestPrePull(t *testing.T) {
 	view := &restartView{target: "0123456789abcdef", desired: map[string]*appsv1.StatefulSet{ss.Name: ss}}
 	ctx := context.Background()
 
-	refused := prePullPod(tenant, &ss.Spec.Template, view.target, "minio:v2", "node-a")
+	refused := prePullPod(tenant, &ss.Spec.Template, view.target, []prePullImage{minioPrePull("minio:v2")}, "node-a")
 	refused.CreationTimestamp = metav1.NewTime(time.Now().Add(-2 * prePullRetry))
 	refused.Status = corev1.PodStatus{Phase: corev1.PodFailed, Reason: "OutOfpods"}
 	client := fake.NewSimpleClientset(refused)
 	c := &Controller{kubeClientSet: client}
 
-	done, message, err := c.prePull(ctx, tenant, view, "minio:v2", []string{"node-a", "node-b"})
+	done, message, err := c.prePull(ctx, tenant, view, []prePullImage{minioPrePull("minio:v2")}, []string{"node-a", "node-b"})
 	if err != nil || done || !strings.Contains(message, "OutOfpods") {
 		t.Fatalf("done %v, message %q, error %v", done, message, err)
 	}
@@ -513,7 +549,7 @@ func TestPrePull(t *testing.T) {
 		t.Errorf("no pod for node-b: %v", err)
 	}
 	// the next sync puts a new pod on node-a
-	if _, _, err := c.prePull(ctx, tenant, view, "minio:v2", []string{"node-a", "node-b"}); err != nil {
+	if _, _, err := c.prePull(ctx, tenant, view, []prePullImage{minioPrePull("minio:v2")}, []string{"node-a", "node-b"}); err != nil {
 		t.Fatal(err)
 	}
 	if again, err := client.CoreV1().Pods("ns").Get(ctx, refused.Name, metav1.GetOptions{}); err != nil || again.Status.Phase == corev1.PodFailed {
@@ -525,7 +561,7 @@ func TestPrePull(t *testing.T) {
 		return true, nil, quotaError()
 	})
 	c = &Controller{kubeClientSet: client}
-	if _, _, err := c.prePull(ctx, tenant, view, "minio:v2", []string{"node-a"}); !k8serrors.IsForbidden(err) {
+	if _, _, err := c.prePull(ctx, tenant, view, []prePullImage{minioPrePull("minio:v2")}, []string{"node-a"}); !k8serrors.IsForbidden(err) {
 		t.Errorf("error %v, want the quota's refusal", err)
 	}
 }
