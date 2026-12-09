@@ -126,8 +126,11 @@ value; upstream's signing key leaves `config.env`, [note
 14](notes/14-no-upstream-minisign-key.md)), so the tenant does not accept writes
 for a while: plan a maintenance window.
 
-Upgrading from an earlier release of this fork: the sidecar changes, so every
-tenant pod restarts once. From `v7.1.1-aursu.4` and older to `.5` the
+Upgrading from an earlier release of this fork: the sidecar changes. From `.8` to
+`.9` and later the Operator patches the new sidecar image into the running pods,
+one pod at a time, and no MinIO server restarts ([note
+32](notes/32-in-place-image-patch.md)). From `.7` and older every tenant pod
+restarts once. From `v7.1.1-aursu.4` and older to `.5` the
 configuration changes as well (the signing key), with the same window; see the end
 of [upgrade.md](upgrade.md).
 
@@ -143,7 +146,8 @@ stops.
 How a tenant behaves when its MinIO servers restart, and how the Operator
 restarts them ([notes 22](notes/22-operator-driven-restarts.md),
 [25](notes/25-operator-restarts-by-class.md),
-[27](notes/27-rendered-configuration-applied.md)).
+[27](notes/27-rendered-configuration-applied.md),
+[32](notes/32-in-place-image-patch.md)).
 
 **Rule of MinIO.** A server starting up compares its binary and every `MINIO_*`
 variable (except the root credentials and a few others) with the other servers of
@@ -161,8 +165,9 @@ pod with that template and restarts it by what differs:
 | What changed | Examples | How |
 |---|---|---|
 | Pod labels or annotations | `poolsMetadata` | patched on the running pods, nothing restarts |
-| The pod template, not the binary or the configuration | resources, probes, affinity, tolerations, the sidecar image (an Operator upgrade that changes only that) | one pod at a time; the next one only when every pod is Ready and every server sees all its drives |
-| The MinIO image (`spec.image`) | | the image is pulled first on every node with a pod of the tenant; then every pod is deleted at once |
+| The sidecar image only | an Operator upgrade | the image is pulled first on every node with a pod of the tenant; then patched into the running pods, one pod at a time: only the sidecar restarts, MinIO keeps running. The pod is not Ready while its sidecar restarts, so one pod at a time leaves the Service |
+| The pod template, not the binary or the configuration | resources, probes, affinity, tolerations | one pod at a time; the next one only when every pod is Ready and every server sees all its drives |
+| The MinIO image (`spec.image`), alone or with the sidecar image | | the image is pulled first on every node with a pod of the tenant; then patched into every running pod at once: only the `minio` container (and the sidecar) restarts, the pod and its volumes stay. A pod whose images a webhook rewrote when it was created, or whose update is refused, is deleted instead (event `RestartPatchFallback`) |
 | The configuration | `spec.env`, a pool added or removed, a domain, KES, the configuration Secret or a Secret a `valueFrom` refers to (on confirmation, see "Changing the configuration") | every pod deleted at once; a removed pool's StatefulSet is deleted after that |
 
 Before a restart, a pod from each new template is checked by a dry run (Pod
@@ -185,10 +190,12 @@ stay, as for any StatefulSet.
 more than the tenant has. A quota with no room for it does not stop a restart
 that leaves the pods' resource requests as they are; one that raises them needs
 the room (`Failed`, `RestartValidationFailed`). An image change also needs room
-for the pods that pull the image first, one per node, 100m CPU and 128Mi each,
-for as long as the pull takes (`Failed`, `RestartPrePullRefused` otherwise). `status.restart` shows the target, the class,
+for the pods that pull the image first (the MinIO image, the sidecar image, or
+both), one per node, 100m CPU and 128Mi each, for as long as the pull takes (`Failed`, `RestartPrePullRefused` otherwise). `status.restart` shows the target, the class,
 the phase (`Blocked`, `PrePulling`, `Applying`, `Failed`, `Done`) and the pods
-updated; events `Restart*` say what happened:
+updated; a pod patched in place counts once its new containers run. The tenant's
+state is `Restarting MinIO Pods` while servers restart and `Updating MinIO Pods`
+for a sidecar or metadata change. Events `Restart*` say what happened:
 
 ```sh
 kubectl -n <ns> get tenant <tenant> -o jsonpath='{.status.restart}'
@@ -205,6 +212,10 @@ sets need ([note 20](notes/20-pool-statefulset-recreate.md)).
 A pod that restarts for any other reason (a node reboot, an eviction, a pod moved)
 comes back from its template: the same binary and the same configuration as the
 others, so it rejoins in seconds.
+
+A patch in place does not run the init container again: a pod keeps the
+configuration its init container copied when the pod started, which is the
+configuration of its revision either way.
 
 **`v1.min.io/restarts: statefulset`** on the Tenant keeps the StatefulSet's
 `RollingUpdate` instead: the StatefulSet replaces the pods one at a time for any
