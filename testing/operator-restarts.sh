@@ -20,8 +20,12 @@
 #     first one of pool-0 first, and survives an Operator restart midway;
 #   - an image that cannot be pulled stops at the pre-pull: no pod changes,
 #     and going back to the old image leaves the pods alone;
-#   - another reference of the same binary (class ServersImage) replaces
-#     every pod at once;
+#   - another reference of the same binary (class ServersImage) is patched
+#     into every pod at once: no pod re-created, the minio container
+#     restarted, the init container not run again (fork note 32);
+#   - another tag of the sidecar image (class Sidecar, an Operator upgrade)
+#     is patched in pod by pod: no pod re-created, MinIO not restarted, at
+#     most one pod not Ready at a time;
 #   - a pool removed after its decommission: the remaining servers restart
 #     once, together, without it, and only then is its StatefulSet deleted
 #     (fork note 30);
@@ -100,6 +104,26 @@ function stop_sampler() {
   kill "$sampler_pid" 2>/dev/null || true
   wait "$sampler_pid" 2>/dev/null || true
   sort -n "$sampler_file" | tail -n 1
+}
+
+# usage: container_restarts <container>: name and restart count of that
+# container, one line per pod
+function container_restarts() {
+  kubectl -n "$namespace" get pods -l "$tenant_selector" -o json |
+    jq -r --arg c "$1" '.items[] | .metadata.name + " " +
+      ([.status.containerStatuses[]? | select(.name == $c) | .restartCount] | first // -1 | tostring)' | sort
+}
+
+# usage: restarts_rose <before> <after>: every pod's count in after is
+# higher than in before (both from container_restarts, same pods)
+function restarts_rose() {
+  paste -d ' ' <(echo "$1") <(echo "$2") | awk '$1 != $3 || $4 <= $2 { bad = 1; print "  " $0 } END { exit bad }'
+}
+
+# name and the time the init container finished, one line per pod
+function init_finished() {
+  kubectl -n "$namespace" get pods -l "$tenant_selector" -o json |
+    jq -r '.items[] | .metadata.name + " " + ([.status.initContainerStatuses[]?.state.terminated.finishedAt] | join(","))' | sort
 }
 
 # usage: wait_pods_image <image> <number of pods>
@@ -287,18 +311,59 @@ function main() {
     sleep 1
   done
 
-  echo "* ServersImage: the same binary by digest, every pod at once"
+  echo "* ServersImage: the same binary by digest, patched into every pod at once"
   remember_target
   before=$(pods_uids)
+  minio_before=$(container_restarts minio)
+  init_before=$(init_finished)
   try kubectl -n "$namespace" patch tenant "$tenant" --type=merge -p "{\"spec\":{\"image\":\"${same_image}\"}}"
   wait_restart_phase Done 600
   after=$(pods_uids)
-  if [[ $(comm -12 <(echo "$before") <(echo "$after") | grep -c .) != 0 ]]; then
-    die "a pod was not replaced by the image change"
+  if [[ $before != "$after" ]]; then
+    diff <(echo "$before") <(echo "$after") || true
+    die "a pod was re-created by the image change: want a patch in place"
   fi
-  if ! kubectl -n "$namespace" get events --field-selector reason=RestartServers -o name | grep -q .; then
+  if ! restarts_rose "$minio_before" "$(container_restarts minio)"; then
+    die "the minio container did not restart on every pod"
+  fi
+  if [[ $init_before != "$(init_finished)" ]]; then
+    die "an init container ran again after the patch"
+  fi
+  if ! kubectl -n "$namespace" get events --field-selector reason=RestartImagesPatched -o name | grep -q .; then
     restart_events
-    die "no RestartServers event"
+    die "no RestartImagesPatched event"
+  fi
+  wait_pods_image "${same_image}" 8
+  check_tenant_status "$namespace" "$tenant"
+
+  echo "* Sidecar: an Operator upgrade (another sidecar tag), pod by pod"
+  remember_target
+  before=$(pods_uids)
+  minio_before=$(container_restarts minio)
+  sidecar_before=$(container_restarts sidecar)
+  try docker tag minio/operator-sidecar:noop minio/operator-sidecar:noop-upgrade
+  try kind load docker-image minio/operator-sidecar:noop-upgrade
+  start_sampler
+  try kubectl -n minio-operator set env deployment/minio-operator OPERATOR_SIDECAR_IMAGE=minio/operator-sidecar:noop-upgrade
+  try kubectl -n minio-operator rollout status deployment/minio-operator --timeout=120s
+  wait_restart_phase Done 600
+  max=$(stop_sampler)
+  if [[ $before != "$(pods_uids)" ]]; then
+    die "a pod was re-created by the sidecar change: want a patch in place"
+  fi
+  if [[ $minio_before != "$(container_restarts minio)" ]]; then
+    diff <(echo "$minio_before") <(container_restarts minio) || true
+    die "a minio container restarted for a sidecar change"
+  fi
+  if ! restarts_rose "$sidecar_before" "$(container_restarts sidecar)"; then
+    die "the sidecar did not restart on every pod"
+  fi
+  if [[ $(kubectl -n "$namespace" get events --field-selector reason=RestartSidecarPatched -o name | grep -c .) -lt 8 ]]; then
+    restart_events
+    die "fewer than 8 RestartSidecarPatched events"
+  fi
+  if [[ $max -gt 1 ]]; then
+    die "$max pods were not Ready at once during the sidecar change"
   fi
   check_tenant_status "$namespace" "$tenant"
 
