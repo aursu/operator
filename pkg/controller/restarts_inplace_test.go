@@ -18,6 +18,8 @@ package controller
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 
 	miniov2 "github.com/minio/operator/pkg/apis/minio.min.io/v2"
@@ -273,5 +275,65 @@ func TestServersImageRepairsBrokenPod(t *testing.T) {
 	}
 	if got := b.updatedPods(); len(got) != 3 {
 		t.Errorf("updated %d pods, want 3", len(got))
+	}
+}
+
+// A conflict on one pod does not end the round: the other pods are patched
+// in the same sync, the one with the conflict in the next (fork note 40).
+func TestServersImageConflictDoesNotEndTheRound(t *testing.T) {
+	old := inPlaceTemplate("minio:v1", "sidecar:v1")
+	want := inPlaceTemplate("minio:v2", "sidecar:v1")
+	b, _ := inPlaceBench(t, old, want, 3)
+	b.start(want)
+	b.kube.PrependReactor("update", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if action.(k8stesting.UpdateActionImpl).GetObject().(*corev1.Pod).Name == "t1-pool-0-0" {
+			return true, nil, k8serrors.NewConflict(schema.GroupResource{Resource: "pods"}, "t1-pool-0-0", errors.New("the object has been modified"))
+		}
+		return false, nil, nil
+	})
+	b.sync(want)
+	if updated := b.updatedPods(); updated["t1-pool-0-1"] == nil || updated["t1-pool-0-2"] == nil {
+		t.Errorf("after a conflict on pod 0 the other pods were not patched: %d updated", len(updated))
+	}
+}
+
+// A pod gone between the informer and the Update is not counted as patched.
+func TestSidecarPodGoneIsNotPatched(t *testing.T) {
+	old := inPlaceTemplate("minio:v1", "sidecar:v1")
+	want := inPlaceTemplate("minio:v1", "sidecar:v2")
+	b, _ := inPlaceBench(t, old, want, 3)
+	b.start(want)
+	b.kube.PrependReactor("update", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, k8serrors.NewNotFound(schema.GroupResource{Resource: "pods"}, "t1-pool-0-0")
+	})
+	b.sync(want)
+	if events := drain(b.recorder); hasEvent(events, "RestartSidecarPatched") {
+		t.Errorf("RestartSidecarPatched for a pod that is gone: %v", events)
+	}
+}
+
+// When no pod could be patched (every one fell back to deletion), the round
+// reports the deletion, not "0 of N patched".
+func TestServersImageAllFallbackEvent(t *testing.T) {
+	old := inPlaceTemplate("minio:v1", "sidecar:v1")
+	want := inPlaceTemplate("minio:v2", "sidecar:v1")
+	b, pods := inPlaceBench(t, old, want, 3)
+	for _, p := range pods {
+		p.Spec.Containers[0].Image = "mirror.example/minio:v1"
+		b.addPods(p)
+	}
+	b.start(want)
+	b.sync(want)
+	if got := b.deleted(); len(got) != 3 {
+		t.Fatalf("deleted %v, want all three", got)
+	}
+	events := drain(b.recorder)
+	for _, e := range events {
+		if strings.Contains(e, " RestartImagesPatched ") {
+			t.Errorf("event for a round that patched nothing: %s", e)
+		}
+	}
+	if !hasEvent(events, "RestartServers") {
+		t.Errorf("no RestartServers event: %v", events)
 	}
 }

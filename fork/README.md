@@ -84,4 +84,5 @@ A release `v7.1.1-aursu.<N>` is a pull request, then a tag; the tag starts
 | 37 | [go.mod tidied](notes/37-go-mod-tidy.md) |
 | 38 | [A pool taken out before it was initialized; a quota refusal for a pool short of replicas](notes/38-pool-removal-and-quota-review-03.md) |
 | 39 | [The gates of a restart: no template write past a blocker, no stale revision, drives after a fallback](notes/39-restart-gates-review-03.md) |
+| 40 | [One round of in-place patches: a conflict does not end it; truthful events](notes/40-inplace-round-review-03.md) |
 | 44 | [Fewer API calls per sync: the Secret cache, no unused reads, no dry run for nothing](notes/44-api-savings-a.md) |
