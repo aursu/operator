@@ -1245,6 +1245,10 @@ func statefulSetOf(view *restartView, pod *corev1.Pod) *appsv1.StatefulSet {
 // deleted instead.
 type errPatchRefused struct{ reason string }
 
+// errPodGone: the pod to patch is gone (NotFound). Nothing was patched; the
+// StatefulSet creates it again from the update revision.
+var errPodGone = errors.New("the pod is gone")
+
 func (e *errPatchRefused) Error() string { return e.reason }
 
 // patchInPlace brings an outdated pod to the target by one Update of its
@@ -1274,8 +1278,10 @@ func (c *Controller) patchInPlace(ctx context.Context, view *restartView, s rest
 	}
 	_, err = c.kubeClientSet.CoreV1().Pods(pod.Namespace).Update(ctx, pod, metav1.UpdateOptions{})
 	switch {
-	case err == nil, k8serrors.IsNotFound(err):
+	case err == nil:
 		return nil
+	case k8serrors.IsNotFound(err):
+		return errPodGone
 	case k8serrors.IsForbidden(err), k8serrors.IsInvalid(err):
 		// a webhook or a policy refuses the update of a pod
 		return &errPatchRefused{fmt.Sprintf("the update was refused: %v", err)}
@@ -1289,6 +1295,9 @@ func (c *Controller) patchInPlace(ctx context.Context, view *restartView, s rest
 // cannot be patched; patched says which.
 func (c *Controller) patchOrDelete(ctx context.Context, tenant *miniov2.Tenant, key string, view *restartView, s restarts.PodState) (bool, error) {
 	err := c.patchInPlace(ctx, view, s)
+	if errors.Is(err, errPodGone) {
+		return false, nil
+	}
 	var refused *errPatchRefused
 	if !errors.As(err, &refused) {
 		return err == nil, err
@@ -1332,9 +1341,17 @@ func (c *Controller) restartAllServers(ctx context.Context, tenant *miniov2.Tena
 	if wait := updateRevisionsReady(view); wait != "" {
 		return wait, nil
 	}
+	// Every pod in one round: a conflict on one pod (the informer behind a
+	// status update of the kubelet) does not hold back the others; that pod
+	// is patched in the next sync (fork note 40).
 	patched := 0
+	var conflict error
 	for _, s := range pods {
 		ok, err := c.patchOrDelete(ctx, tenant, key, view, s)
+		if k8serrors.IsConflict(err) {
+			conflict = err
+			continue
+		}
 		if err != nil {
 			return "", err
 		}
@@ -1342,9 +1359,16 @@ func (c *Controller) restartAllServers(ctx context.Context, tenant *miniov2.Tena
 			patched++
 		}
 	}
-	c.recorder.Event(tenant, corev1.EventTypeNormal, "RestartImagesPatched",
-		fmt.Sprintf("%d of %d outdated pods patched in place at once%s (class %s, target %s)", patched, len(pods), detail, view.class, view.target))
-	return "", nil
+	switch {
+	case patched > 0:
+		c.recorder.Event(tenant, corev1.EventTypeNormal, "RestartImagesPatched",
+			fmt.Sprintf("%d of %d outdated pods patched in place at once%s (class %s, target %s)", patched, len(pods), detail, view.class, view.target))
+	case conflict == nil:
+		// every pod was deleted instead (RestartPatchFallback) or is gone
+		c.recorder.Event(tenant, corev1.EventTypeNormal, "RestartServers",
+			fmt.Sprintf("No outdated pod could be patched in place: every one deleted at once%s (class %s, target %s)", detail, view.class, view.target))
+	}
+	return "", conflict
 }
 
 // nextSidecarPod returns the next pod to patch for a change of the class
