@@ -166,9 +166,9 @@ func (c *Controller) syncRestarts(ctx context.Context, tenant *miniov2.Tenant, p
 		// Nothing is written while a precondition holds, also not after a
 		// pre-pull: under OnDelete a pod that starts for any reason takes
 		// the template that is written. Pods that cannot start are the
-		// exception: they need it.
-		if len(blockers) > 0 && len(broken) == 0 {
-			return c.restartBlocked(ctx, tenant, view, blockers)
+		// exception: they need it (holdingWrite).
+		if holding := holdingWrite(view, blockers, broken); len(holding) > 0 {
+			return c.restartBlocked(ctx, tenant, view, holding)
 		}
 		prePulling := sameTarget && status.Phase == miniov2.RestartPhasePrePulling
 		if !prePulling {
@@ -253,6 +253,13 @@ func (c *Controller) syncRestarts(ctx context.Context, tenant *miniov2.Tenant, p
 		if len(blockers) > 0 {
 			return c.restartBlocked(ctx, tenant, view, blockers)
 		}
+		t, err := c.updateTenantStatus(ctx, tenant, StatusRestartingPods, tenant.Status.AvailableReplicas)
+		if err != nil {
+			return 0, err
+		}
+		if t != tenant {
+			*tenant = *t
+		}
 		// A new image also repairs a pod that crashes on the old one or
 		// cannot pull it: patched in place like the others.
 		wait, err := c.restartAllServers(ctx, tenant, key, view, fmt.Sprintf(", %d of them unable to start", len(broken)))
@@ -321,7 +328,7 @@ func (c *Controller) syncRestarts(ctx context.Context, tenant *miniov2.Tenant, p
 		// sidecar restarts (the pod's readiness is the sidecar's), so one
 		// pod at a time.
 		var next *restarts.PodState
-		next, message = nextSidecarPod(view, pools)
+		next, message = c.nextSidecarPod(ctx, tenant, view, pools, tenantConfiguration)
 		if next != nil {
 			patched, err := c.patchOrDelete(ctx, tenant, key, view, *next)
 			if k8serrors.IsConflict(err) {
@@ -347,8 +354,10 @@ func (c *Controller) syncRestarts(ctx context.Context, tenant *miniov2.Tenant, p
 				fmt.Sprintf("Pod %s deleted for the target %s (class %s)", next.Name, view.target, view.class))
 		}
 	case view.class == restarts.ClassMetadata:
-		if err := c.patchPodMetadata(ctx, view); err != nil {
-			return 0, err
+		if message = updateRevisionsReady(view); message == "" {
+			if err := c.patchPodMetadata(ctx, view); err != nil {
+				return 0, err
+			}
 		}
 	}
 	if _, err := c.setRestartStatus(ctx, tenant, view, miniov2.RestartPhaseApplying, nil, message); err != nil {
@@ -518,6 +527,31 @@ func (c *Controller) restartFailed(ctx context.Context, tenant *miniov2.Tenant, 
 		return 0, err
 	}
 	return restartFailedRequeue, nil
+}
+
+// holdingWrite returns the blockers that keep the new templates from being
+// written. A pod that cannot start on its revision needs the new template:
+// for the classes Template and Sidecar it is replaced whatever holds. For a
+// change MinIO compares between servers (ServersImage, Servers) every outdated
+// pod is replaced with it, which the tenant's health does not hold back (a
+// broken pod makes it unhealthy), but KES not ready or an OrderedReady pool
+// with a probe still do. A template written while one of them holds would
+// wait on an OnDelete StatefulSet, and any pod re-created meanwhile would
+// start on it and could not join the others (fork note 39).
+func holdingWrite(view *restartView, blockers map[restarts.Blocker]string, broken []restarts.PodState) map[restarts.Blocker]string {
+	if len(broken) == 0 {
+		return blockers
+	}
+	if view.class < restarts.ClassServersImage {
+		return nil
+	}
+	holding := make(map[restarts.Blocker]string, len(blockers))
+	for b, detail := range blockers {
+		if b != restarts.BlockerTenantNotHealthy {
+			holding[b] = detail
+		}
+	}
+	return holding
 }
 
 func blockerList(blockers map[restarts.Blocker]string) ([]string, string) {
@@ -1203,6 +1237,13 @@ func (c *Controller) relabelPods(ctx context.Context, view *restartView) error {
 		if ss == nil || ss.Status.UpdateRevision == "" || s.Revision == ss.Status.UpdateRevision || s.Class != restarts.ClassNone {
 			continue
 		}
+		if !view.updateMatches[ss.Name] {
+			// The StatefulSet controller has not caught up with the template
+			// written last (a change taken back): its update revision records
+			// another template, and stamped on these pods it would make them
+			// outdated (fork note 39).
+			continue
+		}
 		patch, err := json.Marshal(map[string]interface{}{"metadata": map[string]interface{}{
 			"labels": map[string]string{appsv1.ControllerRevisionHashLabelKey: ss.Status.UpdateRevision},
 		}})
@@ -1366,7 +1407,12 @@ func (c *Controller) restartAllServers(ctx context.Context, tenant *miniov2.Tena
 // nextSidecarPod returns the next pod to patch for a change of the class
 // Sidecar, or nil and why it waits: the previous patch has taken effect and
 // every pod is Ready, so at most one pod is out of the Service at a time.
-func nextSidecarPod(view *restartView, pools []restartPool) (*restarts.PodState, string) {
+//
+// A pod on the target without a record of a patch for it was re-created: a
+// patch refused and the pod deleted instead (patchOrDelete). Its server
+// restarted, so, as for the class Template, the next pod goes only once every
+// server sees every drive again (fork note 39).
+func (c *Controller) nextSidecarPod(ctx context.Context, tenant *miniov2.Tenant, view *restartView, pools []restartPool, tenantConfiguration map[string][]byte) (*restarts.PodState, string) {
 	pending := outdated(view.states)
 	if len(pending) == 0 {
 		return nil, ""
@@ -1384,6 +1430,14 @@ func nextSidecarPod(view *restartView, pools []restartPool) (*restarts.PodState,
 	}
 	if wait := updateRevisionsReady(view); wait != "" {
 		return nil, wait
+	}
+	for _, s := range view.states {
+		if s.Class == restarts.ClassNone && !restarts.PatchedFor(s.Pod, view.target) {
+			if ok, why := c.serversSeeAllDrives(ctx, tenant, view.states, tenantConfiguration); !ok {
+				return nil, "waiting for every server to see every drive: " + why
+			}
+			break
+		}
 	}
 	return &pending[0], ""
 }

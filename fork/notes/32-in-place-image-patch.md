@@ -93,6 +93,9 @@ pull request of its own (note 33).
 - **Gate the next sidecar on the server's drives (`StorageInfo`), as for
   Template.** MinIO did not restart, so its peers lost nothing. The new
   sidecar running and the pod Ready again is the criterion.
+  **Corrected 2026-12-09 (note 39):** that holds for a patched pod. A pod
+  deleted instead (`RestartPatchFallback`) did restart its server; after such
+  a pod the next one now waits until every server sees every drive.
 - **Patch the sidecar on all pods at once.** See above: the Service would
   empty.
 
