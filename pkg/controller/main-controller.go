@@ -1344,6 +1344,8 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 				return WrapResult(Result{}, err)
 			}
 		}
+	} else if tenant, err = c.clearRestartStatus(ctx, tenant); err != nil {
+		return WrapResult(Result{}, err)
 	}
 
 	// Configuration Secrets no pod and no revision uses any more (fork note 27)
