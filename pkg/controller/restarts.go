@@ -628,35 +628,48 @@ func quotaExceeded(err error) bool {
 }
 
 // replacesPodsWithin reports whether the restart re-creates the pods of the
-// pool StatefulSet name within the resources they have now: every outdated
-// pod of it was created from a template that counts at least as much against
-// a quota as the new one (resourcesWithin). Then the namespace's quota usage
-// does not grow by the restart.
+// pool StatefulSet name within the resources they have now: the pool has all
+// its replicas, and every outdated pod of it was created from a template that
+// counts at least as much against a quota as the new one (resourcesWithin).
+// Then the namespace's quota usage does not grow by the restart.
+//
+// A pool short of replicas (a new pool, or one whose pods the quota did not
+// let in) needs room for the missing pods: its refusal stands. Without that
+// check a pool with no outdated pod passed, and an expansion that does not
+// fit the quota restarted the other pools with arguments naming a pool whose
+// servers never come; MinIO then waits for its drives at start-up and the
+// tenant is down (fork note 38).
 func replacesPodsWithin(view *restartView, name string) bool {
 	desired := view.desired[name]
 	if desired == nil {
 		return false
 	}
+	replicas := int32(1)
+	if desired.Spec.Replicas != nil {
+		replicas = *desired.Spec.Replicas
+	}
+	var pods int32
 	for _, s := range view.states {
-		if s.Class == restarts.ClassNone {
+		if ss := statefulSetOf(view, s.Pod); ss == nil || ss.Name != name {
 			continue
 		}
-		if ss := statefulSetOf(view, s.Pod); ss == nil || ss.Name != name {
+		pods++
+		if s.Class == restarts.ClassNone {
 			continue
 		}
 		if s.Template == nil || !resourcesWithin(&desired.Spec.Template, s.Template) {
 			return false
 		}
 	}
-	return true
+	return pods >= replicas
 }
 
 // resourcesWithin reports whether a pod from the template want counts no
 // more against a quota than a pod from have:
 //   - the same overhead, runtime class and priority class (a priority class
 //     can select another quota scope);
-//   - the same containers and init containers, each with the same requests
-//     and limits set, none of them higher.
+//   - the same containers and init containers, each with the same restart
+//     policy and the same requests and limits set, none of them higher.
 //
 // A request or limit set on one side only is not within: a limit range may
 // fill in a default, and a quota may require it.
@@ -674,13 +687,16 @@ func containersWithin(want, have []corev1.Container) bool {
 	if len(want) != len(have) {
 		return false
 	}
-	byName := make(map[string]corev1.ResourceRequirements, len(have))
+	byName := make(map[string]corev1.Container, len(have))
 	for _, ctr := range have {
-		byName[ctr.Name] = ctr.Resources
+		byName[ctr.Name] = ctr
 	}
 	for _, ctr := range want {
 		h, ok := byName[ctr.Name]
-		if !ok || !quantitiesWithin(ctr.Resources.Requests, h.Requests) || !quantitiesWithin(ctr.Resources.Limits, h.Limits) {
+		if !ok || !quantitiesWithin(ctr.Resources.Requests, h.Resources.Requests) || !quantitiesWithin(ctr.Resources.Limits, h.Resources.Limits) ||
+			!equality.Semantic.DeepEqual(ctr.RestartPolicy, h.RestartPolicy) {
+			// an init container with restartPolicy Always (a native sidecar)
+			// counts on top of the containers, not as their maximum
 			return false
 		}
 	}
