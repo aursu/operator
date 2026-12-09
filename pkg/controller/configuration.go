@@ -75,6 +75,7 @@ func (c *Controller) syncConfiguration(ctx context.Context, tenant *miniov2.Tena
 	if err != nil {
 		return nil, err
 	}
+	kept := applied
 
 	decision, err := configuration.Decide(tenant, applied, fresh, tenant.Annotations[miniov2.ApplyConfigurationAnnotation])
 	if err != nil {
@@ -93,6 +94,18 @@ func (c *Controller) syncConfiguration(ctx context.Context, tenant *miniov2.Tena
 	}
 	if _, err := c.kubeClientSet.CoreV1().Secrets(tenant.Namespace).Create(ctx, secret, metav1.CreateOptions{}); err != nil && !k8serrors.IsAlreadyExists(err) {
 		return nil, err
+	}
+	// The sources of the decision, before the status names its hash: a
+	// crash between the two leaves the sources of the newer hash, and the
+	// next sync reads those of the applied one from its rendered Secret.
+	appliedHash := ""
+	if tenant.Status.Configuration != nil {
+		appliedHash = tenant.Status.Configuration.Applied
+	}
+	if kept == nil || appliedHash != decision.Rendered.Hash || !equality.Semantic.DeepEqual(*kept, decision.Sources) {
+		if err := c.keepSources(ctx, tenant, decision); err != nil {
+			return nil, err
+		}
 	}
 
 	status := &miniov2.ConfigurationStatus{Applied: decision.Rendered.Hash, Pending: decision.Pending}
@@ -129,11 +142,22 @@ func (c *Controller) syncConfiguration(ctx context.Context, tenant *miniov2.Tena
 
 // appliedSources returns the sources of the configuration in the pod
 // templates, nil when there is none: a new tenant, an upgrade from an
-// Operator that did not render it, or its Secret was deleted.
+// Operator that did not render it, or its Secret was deleted. They are
+// those the sources Secret keeps for the applied hash, else those its
+// rendered Secret was first rendered from.
 func (c *Controller) appliedSources(ctx context.Context, tenant *miniov2.Tenant) (*configuration.Sources, error) {
 	status := tenant.Status.Configuration
 	if status == nil || status.Applied == "" {
 		return nil, nil
+	}
+	kept, err := c.kubeClientSet.CoreV1().Secrets(tenant.Namespace).Get(ctx, configuration.SourcesSecretName(tenant), metav1.GetOptions{})
+	switch {
+	case err == nil && metav1.IsControlledBy(kept, tenant) && kept.Annotations[miniov2.RenderedConfigurationLabel] == status.Applied:
+		if sources, err := configuration.SourcesFromSecret(kept); err == nil {
+			return sources, nil
+		}
+	case err != nil && !k8serrors.IsNotFound(err):
+		return nil, err
 	}
 	name := configuration.RenderedSecretName(tenant, status.Applied)
 	secret, err := c.kubeClientSet.CoreV1().Secrets(tenant.Namespace).Get(ctx, name, metav1.GetOptions{})
@@ -146,6 +170,30 @@ func (c *Controller) appliedSources(ctx context.Context, tenant *miniov2.Tenant)
 		return nil, err
 	}
 	return configuration.SourcesFromSecret(secret)
+}
+
+// keepSources writes the sources of the decision into the tenant's sources
+// Secret.
+func (c *Controller) keepSources(ctx context.Context, tenant *miniov2.Tenant, decision configuration.Decision) error {
+	secret, err := configuration.SourcesSecret(tenant, decision.Rendered.Hash, decision.Sources)
+	if err != nil {
+		return err
+	}
+	secrets := c.kubeClientSet.CoreV1().Secrets(tenant.Namespace)
+	current, err := secrets.Get(ctx, secret.Name, metav1.GetOptions{})
+	if k8serrors.IsNotFound(err) {
+		_, err = secrets.Create(ctx, secret, metav1.CreateOptions{})
+		return err
+	}
+	if err != nil {
+		return err
+	}
+	if !metav1.IsControlledBy(current, tenant) {
+		return fmt.Errorf("secret %s/%s exists and is not the tenant's", current.Namespace, current.Name)
+	}
+	current.Labels, current.Annotations, current.Data = secret.Labels, secret.Annotations, secret.Data
+	_, err = secrets.Update(ctx, current, metav1.UpdateOptions{})
+	return err
 }
 
 // configurationStatusOf returns the tenant's configuration status with
@@ -229,6 +277,9 @@ func (c *Controller) handleTenantSecret(obj interface{}) {
 	}
 	if _, ok := secret.GetLabels()[miniov2.RenderedConfigurationLabel]; ok {
 		// the Operator's own
+		return
+	}
+	if _, ok := secret.GetLabels()[miniov2.ConfigurationSourcesLabel]; ok {
 		return
 	}
 	namespace := secret.GetNamespace()

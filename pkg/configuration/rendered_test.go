@@ -183,6 +183,45 @@ func TestRender(t *testing.T) {
 	if _, err := Render(tenant, noRoot); !errors.Is(err, ErrNoRootCredentials) {
 		t.Errorf("Render() error = %v, want ErrNoRootCredentials", err)
 	}
+
+	// an empty root user or password is no credential: MinIO does not start
+	for _, env := range []string{
+		"export MINIO_ROOT_USER=\"minio\"\nexport MINIO_ROOT_PASSWORD=\"\"\n",
+		"export MINIO_ROOT_USER=\"\"\nexport MINIO_ROOT_PASSWORD=\"one\"\n",
+		"export MINIO_ACCESS_KEY=\"minio\"\nexport MINIO_SECRET_KEY=\"\"\n",
+	} {
+		empty := sources
+		empty.ConfigEnv = env
+		if _, err := Render(tenant, empty); !errors.Is(err, ErrNoRootCredentials) {
+			t.Errorf("Render(%q) error = %v, want ErrNoRootCredentials", env, err)
+		}
+	}
+}
+
+func TestSourcesSecret(t *testing.T) {
+	tenant := renderTenant()
+	sources := Sources{Configuration: "t1-env", ConfigEnv: rootEnv, Values: map[string]*string{"opt/key": nil}}
+	secret, err := SourcesSecret(tenant, "0123456789abcdef", sources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if secret.Name != "t1-config-sources" || secret.Immutable != nil || !metav1.IsControlledBy(secret, tenant) {
+		t.Errorf("secret %s, immutable %v, owner %v", secret.Name, secret.Immutable, secret.OwnerReferences)
+	}
+	if secret.Annotations[miniov2.RenderedConfigurationLabel] != "0123456789abcdef" ||
+		secret.Labels[miniov2.ConfigurationSourcesLabel] != tenant.Name {
+		t.Errorf("labels %v, annotations %v", secret.Labels, secret.Annotations)
+	}
+	if _, ok := secret.Labels[miniov2.RenderedConfigurationLabel]; ok {
+		t.Error("it carries the rendered configuration label: the garbage collection would take it")
+	}
+	back, err := SourcesFromSecret(secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(*back, sources) {
+		t.Errorf("read back %+v, want %+v", *back, sources)
+	}
 }
 
 func TestDecide(t *testing.T) {

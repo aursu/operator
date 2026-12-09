@@ -363,7 +363,7 @@ func TestRestartPreconditionsExpanding(t *testing.T) {
 		Spec:       appsv1.StatefulSetSpec{PodManagementPolicy: appsv1.ParallelPodManagement, Template: restartTemplate("minio:v1")},
 	}
 	view := &restartView{class: restarts.ClassServers, desired: map[string]*appsv1.StatefulSet{live.Name: live}}
-	tenant := &miniov2.Tenant{Status: miniov2.TenantStatus{HealthStatus: miniov2.HealthStatusRed}}
+	tenant := &miniov2.Tenant{Status: miniov2.TenantStatus{HealthStatus: miniov2.HealthStatusYellow}}
 	c := &Controller{}
 	p := c.restartPreconditions(tenant, []restartPool{{live: live}}, view)
 	if blockers := p.Check(); len(blockers) != 1 {

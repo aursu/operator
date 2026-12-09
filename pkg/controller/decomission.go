@@ -28,7 +28,15 @@ import (
 )
 
 // checkForPoolDecommission validates the spec of the tenant and it's status to detect a pool being removed
-func (c *Controller) checkForPoolDecommission(ctx context.Context, key string, tenant *miniov2.Tenant, tenantConfiguration map[string][]byte) (*miniov2.Tenant, error) {
+//
+// With Operator-driven restarts it returns the StatefulSets of the pools
+// removed from the spec and changes nothing: the servers' arguments are in
+// the rendered configuration, so the removal is a change of the class
+// Servers. syncRestarts restarts the remaining servers with the new
+// arguments first, and removePools then deletes the removed pools (fork
+// note 30). An in-process restart here would restart them with the
+// arguments they have, the removed pool still in them.
+func (c *Controller) checkForPoolDecommission(ctx context.Context, key string, tenant *miniov2.Tenant, tenantConfiguration map[string][]byte) (*miniov2.Tenant, []string, error) {
 	var err error
 	// duplicate status.pools first
 	haveDuplicateStatusPools := false
@@ -45,7 +53,7 @@ func (c *Controller) checkForPoolDecommission(ctx context.Context, key string, t
 	tenant.Status.Pools = distinctStatusPools
 	if haveDuplicateStatusPools {
 		if tenant, err = c.updateTenantStatus(ctx, tenant, StatusNotOwned, 0); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 
@@ -63,9 +71,9 @@ func (c *Controller) checkForPoolDecommission(ctx context.Context, key string, t
 		if noDecom {
 			klog.Warningf("%s Detected we are removing a pool but spec.Pool[].Name is empty - disallowing removal", key)
 			if tenant, err = c.updateTenantStatus(ctx, tenant, StatusDecommissioningNotAllowed, 0); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
-			return nil, errors.New("removing pool not allowed")
+			return nil, nil, errors.New("removing pool not allowed")
 		}
 		// Check for duplicate names
 		var noDecomCommon bool
@@ -80,9 +88,9 @@ func (c *Controller) checkForPoolDecommission(ctx context.Context, key string, t
 		if noDecomCommon {
 			klog.Warningf("%s Detected we are removing a pool but spec.Pool[].Name's are duplicated - disallowing removal", key)
 			if _, err = c.updateTenantStatus(ctx, tenant, StatusDecommissioningNotAllowed, 0); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
-			return nil, errors.New("removing pool not allowed")
+			return nil, nil, errors.New("removing pool not allowed")
 		}
 
 		klog.Infof("%s Detected we are removing a pool", key)
@@ -107,6 +115,9 @@ func (c *Controller) checkForPoolDecommission(ctx context.Context, key string, t
 				poolStatus = append(poolStatus, *pstatus.DeepCopy())
 			}
 		}
+		if tenant.RestartsByOperator() {
+			return tenant, poolNamesRemoved, nil
+		}
 		tenant.Status.Pools = poolStatus
 
 		var restarted bool
@@ -114,14 +125,14 @@ func (c *Controller) checkForPoolDecommission(ctx context.Context, key string, t
 		if len(poolNamesRemoved) > 0 && initializedPool.Name != "" {
 			// Restart services to get new args since we are shrinking the deployment here.
 			if err := c.restartInitializedPool(ctx, tenant, initializedPool, tenantConfiguration); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			metaNowTime := metav1.Now()
 			tenant.Status.WaitingOnReady = &metaNowTime
 			tenant.Status.CurrentState = StatusRestartingMinIO
 			if tenant, err = c.updatePoolStatus(ctx, tenant); err != nil {
 				klog.Infof("'%s' Can't update tenant status: %v", key, err)
-				return nil, err
+				return nil, nil, err
 			}
 			klog.Infof("'%s' was restarted", key)
 			restarted = true
@@ -133,15 +144,38 @@ func (c *Controller) checkForPoolDecommission(ctx context.Context, key string, t
 				if k8serrors.IsNotFound(err) {
 					continue
 				}
-				return nil, err
+				return nil, nil, err
 			}
 		}
 
 		if restarted {
-			return nil, ErrMinIORestarting
+			return nil, nil, ErrMinIORestarting
 		}
 
-		return tenant, nil
+		return tenant, nil, nil
 	}
-	return tenant, err
+	return tenant, nil, err
+}
+
+// removePools deletes the StatefulSets of the pools removed from the spec
+// and their status entries, once every remaining server runs the
+// configuration without them (Operator-driven restarts, fork note 30).
+func (c *Controller) removePools(ctx context.Context, tenant *miniov2.Tenant, removed []string) (*miniov2.Tenant, error) {
+	for _, ssName := range removed {
+		err := c.kubeClientSet.AppsV1().StatefulSets(tenant.Namespace).Delete(ctx, ssName, metav1.DeleteOptions{})
+		if err != nil && !k8serrors.IsNotFound(err) {
+			return tenant, err
+		}
+		c.recorder.Event(tenant, corev1.EventTypeNormal, "PoolRemoved",
+			fmt.Sprintf("Tenant pool %s removed; every remaining server runs without it", ssName))
+	}
+	gone := set.CreateStringSet(removed...)
+	var kept []miniov2.PoolStatus
+	for _, pool := range tenant.Status.Pools {
+		if !gone.Contains(pool.SSName) {
+			kept = append(kept, pool)
+		}
+	}
+	tenant.Status.Pools = kept
+	return c.updatePoolStatus(ctx, tenant)
 }

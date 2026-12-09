@@ -823,8 +823,11 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 	}
 	// Check if we are decommissioning a pool before we ensure defaults, as that would populate a defaulted pool name
 	// (it calls the tenant: not without credentials)
+	// poolsRemoved: pools removed from the spec, deleted once the remaining
+	// servers run without them (Operator-driven restarts)
+	var poolsRemoved []string
 	if !missingCredentials {
-		tenant, err = c.checkForPoolDecommission(ctx, key, tenant, tenantConfiguration)
+		tenant, poolsRemoved, err = c.checkForPoolDecommission(ctx, key, tenant, tenantConfiguration)
 		if err != nil {
 			return WrapResult(Result{}, err)
 		}
@@ -1484,6 +1487,12 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 		if expanding {
 			// every pod runs the configuration with the new pool
 			if tenant, err = c.poolsInitialized(ctx, tenant); err != nil {
+				return WrapResult(Result{}, err)
+			}
+		}
+		if len(poolsRemoved) > 0 {
+			// every remaining pod runs the configuration without them
+			if tenant, err = c.removePools(ctx, tenant, poolsRemoved); err != nil {
 				return WrapResult(Result{}, err)
 			}
 		}
