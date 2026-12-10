@@ -213,6 +213,12 @@ func (c *Controller) syncRestarts(ctx context.Context, tenant *miniov2.Tenant, p
 			}
 			return 0, err
 		}
+		if len(broken) > 0 && view.class >= restarts.ClassServersImage {
+			// The next sync restarts every server whatever the tenant's health
+			// says (below): the status does not say it is held by it (fork
+			// note 51).
+			delete(blockers, restarts.BlockerTenantNotHealthy)
+		}
 		phase := miniov2.RestartPhaseApplying
 		names, message := blockerList(blockers)
 		if len(blockers) > 0 {
@@ -264,14 +270,18 @@ func (c *Controller) syncRestarts(ctx context.Context, tenant *miniov2.Tenant, p
 		// A new image also repairs a pod that crashes on the old one or
 		// cannot pull it: patched in place like the others.
 		wait, err := c.restartAllServers(ctx, tenant, key, view, fmt.Sprintf(", %d of them unable to start", len(broken)))
-		if k8serrors.IsConflict(err) {
-			return time.Second, nil
-		}
-		if err != nil {
+		// A conflict on one pod ends the round, the others patched: the
+		// restart is applied, and the next sync, a second later, patches that
+		// pod (fork notes 40, 51).
+		conflict := k8serrors.IsConflict(err)
+		if err != nil && !conflict {
 			return 0, err
 		}
 		if _, err := c.setRestartStatus(ctx, tenant, view, miniov2.RestartPhaseApplying, nil, wait); err != nil {
 			return 0, err
+		}
+		if conflict {
+			return time.Second, nil
 		}
 		return restartProgressRequeue, nil
 	}
@@ -313,13 +323,16 @@ func (c *Controller) syncRestarts(ctx context.Context, tenant *miniov2.Tenant, p
 		*tenant = *t
 	}
 	message := ""
+	requeue := restartProgressRequeue
 	switch {
 	case view.class >= restarts.ClassServersImage:
 		// Something MinIO compares between servers at start-up: every server
 		// at once, an image only by a patch in place.
 		message, err = c.restartAllServers(ctx, tenant, key, view, "")
 		if k8serrors.IsConflict(err) {
-			return time.Second, nil
+			// the round ran, the others patched: Applying, and the pod with
+			// the conflict in the next sync (fork notes 40, 51)
+			requeue, err = time.Second, nil
 		}
 		if err != nil {
 			return 0, err
@@ -364,7 +377,7 @@ func (c *Controller) syncRestarts(ctx context.Context, tenant *miniov2.Tenant, p
 	if _, err := c.setRestartStatus(ctx, tenant, view, miniov2.RestartPhaseApplying, nil, message); err != nil {
 		return 0, err
 	}
-	return restartProgressRequeue, nil
+	return requeue, nil
 }
 
 // restartView computes the desired templates, the target and every pod's
@@ -721,6 +734,12 @@ func replacesPodsWithin(view *restartView, name string) bool {
 	var pods int32
 	for _, s := range view.states {
 		if ss := statefulSetOf(view, s.Pod); ss == nil || ss.Name != name {
+			continue
+		}
+		if phase := s.Pod.Status.Phase; phase == corev1.PodFailed || phase == corev1.PodSucceeded {
+			// An evicted or ended pod holds no quota; the StatefulSet
+			// controller replaces it, and its replacement needs room (fork
+			// note 52).
 			continue
 		}
 		pods++
