@@ -20,10 +20,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"time"
 
-	miniov1 "github.com/minio/operator/pkg/apis/minio.min.io/v1"
 	miniov2 "github.com/minio/operator/pkg/apis/minio.min.io/v2"
 	"github.com/minio/operator/pkg/resources/statefulsets"
 	corev1 "k8s.io/api/core/v1"
@@ -196,23 +194,12 @@ func (c *Controller) ensurePools(ctx context.Context, s *tenantSync) (*Result, e
 }
 
 // initializePools marks the pools that are not initialized yet: a pool of a
-// new tenant at once; a pool added to an initialized tenant after the servers
-// of the others restarted with it (an in-process restart here, or with
-// Operator-driven restarts the restart after the pool loop: expanding).
-func (c *Controller) initializePools(ctx context.Context, s *tenantSync) (*Result, error) {
-	tenant, key, tenantConfiguration, addingNewPool := s.tenant, s.key, s.credentials, s.addingNewPool
+// new tenant at once; a pool added to an initialized tenant as the restart
+// mode says (mode.newPool).
+func (c *Controller) initializePools(ctx context.Context, s *tenantSync, mode restartMode) (*Result, error) {
+	tenant := s.tenant
 	defer func() { s.tenant = tenant }()
-	var err error
 
-	// With Operator-driven restarts (the default) the Operator brings the pods
-	// to the Tenant's template itself, after the pool loop below (fork note
-	// 22). The in-process restart for a new pool, the image guard, MinIO's
-	// in-place update and the template write below are the RollingUpdate
-	// path.
-	restartsByOperator := tenant.RestartsByOperator()
-	// expanding: a pool was added to an initialized tenant and its servers
-	// wait for the others to restart with the new arguments.
-	expanding := false
 	anyInitialized := false
 	for _, poolStatus := range tenant.Status.Pools {
 		if poolStatus.State == miniov2.PoolInitialized {
@@ -236,35 +223,16 @@ func (c *Controller) initializePools(ctx context.Context, s *tenantSync) (*Resul
 			continue
 		}
 
-		if restartsByOperator && anyInitialized {
-			// The servers' arguments are in the rendered configuration, so the
-			// expansion is a change of the pod templates of the class Servers:
-			// syncRestarts restarts the initialized pools, once, with the new
-			// arguments. An in-process restart here would only restart them
-			// with the arguments they have (fork note 28). The pool stays
-			// uninitialized until that restart is done.
-			expanding = true
-			continue
+		// the restart mode decides how a pool added to an initialized tenant
+		// joins it
+		s.tenant = tenant
+		wait, restarted, err := mode.newPool(ctx, s, anyInitialized, initializedPool)
+		tenant = s.tenant
+		if err != nil {
+			return stopWith(Result{}, err)
 		}
-
-		var restarted bool
-		// Only restart if there is an existing initialized pool, if there are no initialized
-		// pools no need to restart.
-		if initializedPool.Name != "" && addingNewPool {
-			// Restart services to get new args since we are expanding the deployment here.
-			if err := c.restartInitializedPool(ctx, tenant, initializedPool, tenantConfiguration); err != nil {
-				klog.Infof("'%s' restart call failed", key)
-				return stopWith(Result{}, err)
-			}
-			metaNowTime := metav1.Now()
-			tenant.Status.WaitingOnReady = &metaNowTime
-			tenant.Status.CurrentState = StatusRestartingMinIO
-			if tenant, err = c.updatePoolStatus(ctx, tenant); err != nil {
-				klog.Infof("'%s' Can't update tenant status: %v", key, err)
-				return stopWith(Result{}, err)
-			}
-			klog.Infof("'%s' was restarted", key)
-			restarted = true
+		if wait {
+			continue
 		}
 
 		// Report the pool is initialized (tenant may have been replaced by a status update).
@@ -282,7 +250,6 @@ func (c *Controller) initializePools(ctx context.Context, s *tenantSync) (*Resul
 		}
 	}
 
-	s.expanding = expanding
 	return nil, nil
 }
 
@@ -335,11 +302,9 @@ func (c *Controller) waitForPools(ctx context.Context, s *tenantSync) (*Result, 
 
 // updatePools brings each pool's StatefulSet to the Tenant, and keeps the
 // pools for the restart.
-func (c *Controller) updatePools(ctx context.Context, s *tenantSync) (*Result, error) {
+func (c *Controller) updatePools(ctx context.Context, s *tenantSync, mode restartMode) (*Result, error) {
 	tenant, tenantConfig := s.tenant, s.config
 	defer func() { s.tenant = tenant }()
-	uOpts := metav1.UpdateOptions{}
-	restartsByOperator := tenant.RestartsByOperator()
 	var err error
 
 	// This loop will take care of updating the statefulset for each pool
@@ -400,35 +365,13 @@ func (c *Controller) updatePools(ctx context.Context, s *tenantSync) (*Result, e
 		if err != nil {
 			return stopWith(Result{}, err)
 		}
-		// if the pool doesn't match the spec (with Operator-driven restarts the
-		// template is written by syncRestarts, after validation)
-		if !poolMatchesSS && !restartsByOperator {
-			// for legacy reasons, if the zone label is present in SS we must carry it over
-			carryOverLabels := make(map[string]string)
-			if val, ok := existingStatefulSet.Spec.Template.ObjectMeta.Labels[miniov1.ZoneLabel]; ok {
-				carryOverLabels[miniov1.ZoneLabel] = val
-			}
-
-			newStatefulSet := existingStatefulSet.DeepCopy()
-
-			newStatefulSet.Spec.Template = expectedStatefulSet.Spec.Template
-			newStatefulSet.Spec.UpdateStrategy = expectedStatefulSet.Spec.UpdateStrategy
-			// The target of an Operator-driven restart means nothing here.
-			// Left on the StatefulSet of a tenant that moved to
-			// v1.min.io/restarts: statefulset, it made this comparison fail,
-			// and this update repeat, in every sync.
-			delete(newStatefulSet.Annotations, miniov2.RestartTargetAnnotation)
-
-			if existingStatefulSet.Spec.Template.ObjectMeta.Labels == nil {
-				newStatefulSet.Spec.Template.ObjectMeta.Labels = make(map[string]string)
-			}
-			for k, v := range carryOverLabels {
-				newStatefulSet.Spec.Template.ObjectMeta.Labels[k] = v
-			}
-
-			if existingStatefulSet, err = c.kubeClientSet.AppsV1().StatefulSets(tenant.Namespace).Update(ctx, newStatefulSet, uOpts); err != nil {
-				klog.Errorf("[Will try again in 5sec] Update tenant %s statefulset %s error %s", tenant.Name, ssName, err)
-				return stopWith(Result{RequeueAfter: time.Second * 5}, nil)
+		// if the pool doesn't match the spec, the restart mode writes the
+		// template (with Operator-driven restarts syncRestarts does, after
+		// validation)
+		if !poolMatchesSS {
+			var result *Result
+			if existingStatefulSet, result = mode.writeTemplate(ctx, s, existingStatefulSet, expectedStatefulSet); result != nil {
+				return result, nil
 			}
 		}
 
@@ -458,27 +401,8 @@ func (c *Controller) updatePools(ctx context.Context, s *tenantSync) (*Result, e
 		}
 		restartPools = append(restartPools, restartPool{pool: &pool, expected: expectedStatefulSet, live: existingStatefulSet})
 
-		// check if the system config has changed
-		// if changed, minio request the systemCfg must be the same to restart.
-		// Only the RollingUpdate path uses it; with Operator-driven restarts
-		// it was read from the API and thrown away in every sync (fork note 44).
-		if restartsByOperator {
-			continue
-		}
-		expectedSystemCfg, err := c.getSystemCfgFromStatefulSet(ctx, expectedStatefulSet)
-		if err != nil {
+		if err := mode.restartForConfig(ctx, s, existingStatefulSet, expectedStatefulSet); err != nil {
 			return stopWith(Result{}, err)
-		}
-		existingSystemCfg, err := c.getSystemCfgFromStatefulSet(ctx, existingStatefulSet)
-		if err != nil {
-			return stopWith(Result{}, err)
-		}
-		if !maps.Equal(expectedSystemCfg, existingSystemCfg) {
-			// find all existing statefulSet pods and delete them
-			err = c.DeletePodsByStatefulSet(ctx, existingStatefulSet)
-			if err != nil {
-				return stopWith(Result{}, err)
-			}
 		}
 	}
 

@@ -70,7 +70,6 @@ import (
 	informers "github.com/minio/operator/pkg/client/informers/externalversions/minio.min.io/v2"
 	stsInformers "github.com/minio/operator/pkg/client/informers/externalversions/sts.min.io/v1beta1"
 	listers "github.com/minio/operator/pkg/client/listers/minio.min.io/v2"
-	"github.com/minio/operator/pkg/resources/statefulsets"
 	"github.com/minio/operator/pkg/restarts"
 )
 
@@ -872,7 +871,6 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 
 	// For each pool check if there is a stateful set
 	var totalAvailableReplicas int32
-	var images []string
 
 	err = c.checkKESStatus(ctx, tenant, totalAvailableReplicas, cOpts, uOpts, nsName)
 	if err != nil {
@@ -881,135 +879,25 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 	}
 
 	s := &tenantSync{key: key, tenant: tenant, credentials: tenantConfiguration, config: tenantConfig, poolsRemoved: poolsRemoved}
+	mode := c.restartModeFor(tenant)
 	if result, err := c.ensurePools(ctx, s); result != nil {
 		return WrapResult(*result, err)
 	}
-	if result, err := c.initializePools(ctx, s); result != nil {
+	if result, err := c.initializePools(ctx, s, mode); result != nil {
 		return WrapResult(*result, err)
 	}
 	if result, err := c.waitForPools(ctx, s); result != nil {
 		return WrapResult(*result, err)
 	}
-	tenant, totalAvailableReplicas, images = s.tenant, s.availableReplicas, s.images
-	restartsByOperator := tenant.RestartsByOperator()
-	expanding := s.expanding
-
-	// With Operator-driven restarts, pools on different images are a restart in
-	// progress, resumed from its target, and an image change is a restart like
-	// any other (fork note 22).
-
-	// compare all the images across all pools, they should always be the same.
-	compareImage := ""
-	for i, image := range images {
-		if compareImage == "" {
-			compareImage = image
-		}
-		if compareImage != image && !restartsByOperator {
-			if _, err = c.updateTenantStatus(ctx, tenant, StatusInconsistentMinIOVersions, totalAvailableReplicas); err != nil {
-				return WrapResult(Result{}, err)
-			}
-			return WrapResult(Result{}, fmt.Errorf("Pool %d is running incorrect image version, all pools are required to be on the same MinIO version. Attempting update of the inconsistent pool", i+1))
-		}
-	}
-
-	// In loop above we compared all the versions in all pools.
-	// So comparing tenant.Spec.Image (version to update to) against one value from images slice is fine.
-	ssImages := strings.Split(images[0], ":")
-	specImages := strings.Split(tenant.Spec.Image, ":")
-	var ssImage string
-	var specImage string
-	if len(specImages) > 1 {
-		specImage = specImages[1]
-	}
-	if len(ssImages) > 1 {
-		ssImage = ssImages[1]
-	}
-	if specImage != ssImage && tenant.Status.CurrentState != StatusUpdatingMinIOVersion && !restartsByOperator {
-		if !tenant.MinIOHealthCheck(c.getTransport()) {
-			klog.Infof("%s is not running can't update image online", key)
-			return WrapResult(Result{}, ErrMinIONotReady)
-		}
-
-		// Images different with the newer state change, continue to verify
-		// if upgrade is possible
-		tenant, err = c.updateTenantStatus(ctx, tenant, StatusUpdatingMinIOVersion, totalAvailableReplicas)
-		if err != nil {
-			return WrapResult(Result{}, err)
-		}
-
-		// MinIO's in-place update (ServerUpdateV2 from artifacts the
-		// Operator served) is gone: the StatefulSet rolls the new image
-		// (fork note 33).
-		klog.V(4).Infof("Tenant '%s': updating the StatefulSets from %s to %s", tenantName, images[0], tenant.Spec.Image)
-
-		for _, pool := range tenant.Spec.Pools {
-			// Now proceed to make the yaml changes for the tenant statefulset.
-			ssName := tenant.PoolStatefulsetName(&pool)
-			ss := statefulsets.NewPool(&statefulsets.NewPoolArgs{
-				Tenant:              tenant,
-				SkipEnvVars:         tenantConfig.seeded,
-				ConfigurationSecret: tenantConfig.secret,
-				Pool:                &pool,
-				PoolStatus:          poolStatusOf(tenant, ssName),
-				ServiceName:         tenant.MinIOHLServiceName(),
-				HostsTemplate:       c.hostsTemplate,
-				OperatorVersion:     c.operatorVersion,
-			})
-			// podManagementPolicy cannot change in place: keep the live one, a new
-			// policy is applied by re-creating the StatefulSet (fork note 20). Never
-			// write over a StatefulSet that is being deleted: an update without its
-			// finalizers would drop the orphan finalizer, and its pods would go with
-			// it. The live resourceVersion turns a stale cache into a conflict.
-			if live, err := c.statefulSetLister.StatefulSets(tenant.Namespace).Get(ssName); err == nil {
-				if live.DeletionTimestamp != nil {
-					return WrapResult(Result{RequeueAfter: 2 * time.Second}, nil)
-				}
-				ss.Spec.PodManagementPolicy = live.Spec.PodManagementPolicy
-				ss.ResourceVersion = live.ResourceVersion
-				ss.Finalizers = live.Finalizers
-			}
-			if _, err = c.kubeClientSet.AppsV1().StatefulSets(tenant.Namespace).Update(ctx, ss, uOpts); err != nil {
-				return WrapResult(Result{}, err)
-			}
-			c.recorder.Event(tenant, corev1.EventTypeNormal, "PoolUpdated", fmt.Sprintf("Tenant pool %s updated", pool.Name))
-		}
-
-	}
-
-	s.tenant = tenant
-	if result, err := c.updatePools(ctx, s); result != nil {
+	if result, err := mode.beforeUpdate(ctx, s); result != nil {
 		return WrapResult(*result, err)
 	}
-	tenant, restartPools := s.tenant, s.pools
-
-	if restartsByOperator {
-		requeue, err := c.syncRestarts(ctx, tenant, restartPools, tenantConfiguration, expanding)
-		if errors.Is(err, errTenantChanged) {
-			return WrapResult(Result{RequeueAfter: time.Second}, nil)
-		}
-		if err != nil {
-			return WrapResult(Result{}, err)
-		}
-		if requeue > 0 {
-			return WrapResult(Result{RequeueAfter: requeue}, nil)
-		}
-		if expanding {
-			// every pod runs the configuration with the new pool
-			if tenant, err = c.poolsInitialized(ctx, tenant); err != nil {
-				return WrapResult(Result{}, err)
-			}
-		}
-		if len(poolsRemoved) > 0 {
-			// every remaining pod runs the configuration without them
-			if tenant, err = c.removePools(ctx, tenant, poolsRemoved); err != nil {
-				return WrapResult(Result{}, err)
-			}
-		}
-	} else if tenant, err = c.clearRestartStatus(ctx, tenant); err != nil {
-		return WrapResult(Result{}, err)
+	if result, err := c.updatePools(ctx, s, mode); result != nil {
+		return WrapResult(*result, err)
 	}
-
-	s.tenant = tenant
+	if result, err := mode.afterUpdate(ctx, s); result != nil {
+		return WrapResult(*result, err)
+	}
 	return c.provision(ctx, s)
 }
 
