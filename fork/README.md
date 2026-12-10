@@ -93,3 +93,4 @@ A release `v7.1.1-aursu.<N>` is a pull request, then a tag; the tag starts
 | 46 | [The credentials of a rendered Secret are read once](notes/46-credentials-cache.md) |
 | 47 | [One writer for the tenant status: a pool change no longer lost on a conflict](notes/47-status-writer.md) |
 | 48 | [syncHandler split by restart mode, and how the split was shown to change nothing](notes/48-sync-by-restart-mode.md) |
+| 51 | [the restart phase says Applying when the restart is applied](notes/51-restart-phase-applying.md) |
