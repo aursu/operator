@@ -1,0 +1,176 @@
+# pool added, restarts by statefulset
+-- sync: ok, error: statefulset.apps "t1-pool-0" not found
+   minio get tenants t1
+   minio update tenants/status t1
+   minio update tenants/status t1
+   minio update tenants/status t1
+   minio update tenants/status t1
+   minio update tenants/status t1
+   minio list tenants
+   minio update tenants/status t1
+   minio update tenants/status t1
+   minio update tenants/status t1
+   minio update tenants/status t1
+   minio update tenants/status t1
+   kube  get secrets t1-env-configuration
+   kube  get secrets t1-env-configuration
+   kube  get secrets oidc
+   kube  create secrets t1-config-0f4e2edc973cb7f1
+   kube  get secrets t1-config-sources
+   kube  create secrets t1-config-sources
+   kube  create services minio
+   kube  create services t1-console
+   kube  create services t1-hl
+   kube  get statefulsets t1-pool-0
+   kube  get statefulsets t1-pool-0
+   kube  create statefulsets t1-pool-0
+   event Normal ConfigurationRendered Configuration 0f4e2edc973cb7f1 goes into the pod templates
+   event Normal SvcCreated MinIO Service Created
+   event Normal SvcCreated Console Service Created
+   event Normal SvcCreated Headless Service created
+   event Normal PoolCreated Tenant pool pool-0 created
+-- sync: ok
+   minio get tenants t1
+   minio update tenants/status t1
+   minio list tenants
+   minio update tenants/status t1
+   kube  get secrets t1-config-0f4e2edc973cb7f1
+   kube  get secrets t1-env-configuration
+   kube  get secrets oidc
+   kube  get secrets t1-config-sources
+   kube  create secrets t1-config-0f4e2edc973cb7f1
+   kube  list secrets v1.min.io/rendered-configuration,v1.min.io/tenant=t1
+   kube  list persistentvolumeclaims v1.min.io/pool=pool-0,v1.min.io/tenant=t1
+   kube  get secrets minio-prom-additional-scrape-config
+-- sync: ok
+   minio get tenants t1
+   minio update tenants/status t1
+   minio list tenants
+   kube  get secrets t1-config-0f4e2edc973cb7f1
+   kube  get secrets t1-env-configuration
+   kube  get secrets oidc
+   kube  get secrets t1-config-sources
+   kube  create secrets t1-config-0f4e2edc973cb7f1
+   kube  list secrets v1.min.io/rendered-configuration,v1.min.io/tenant=t1
+   kube  list persistentvolumeclaims v1.min.io/pool=pool-0,v1.min.io/tenant=t1
+   kube  get secrets minio-prom-additional-scrape-config
+-- sync: ok
+   minio get tenants t1
+   minio update tenants/status t1
+   minio list tenants
+   kube  get secrets t1-config-0f4e2edc973cb7f1
+   kube  get secrets t1-env-configuration
+   kube  get secrets oidc
+   kube  get secrets t1-config-sources
+   kube  create secrets t1-config-0f4e2edc973cb7f1
+   kube  list secrets v1.min.io/rendered-configuration,v1.min.io/tenant=t1
+   kube  list persistentvolumeclaims v1.min.io/pool=pool-0,v1.min.io/tenant=t1
+   kube  get secrets minio-prom-additional-scrape-config
+== state: "Initialized", replicas 0, waiting on ready false
+   pool t1-pool-0 PoolInitialized
+   configuration applied 0f4e2edc973cb7f1 pending ""
+   statefulset t1-pool-0 generation 1 replicas 4  minio=minio:v1,sidecar=sidecar:v1 target ""
+   pod t1-pool-0-0 t1-pool-0-1a1d8f21 minio=minio:v1,sidecar=sidecar:v1
+   pod t1-pool-0-1 t1-pool-0-1a1d8f21 minio=minio:v1,sidecar=sidecar:v1
+   pod t1-pool-0-2 t1-pool-0-1a1d8f21 minio=minio:v1,sidecar=sidecar:v1
+   pod t1-pool-0-3 t1-pool-0-1a1d8f21 minio=minio:v1,sidecar=sidecar:v1
+# the Tenant changed
+-- sync: ok, error: MinIO is restarting
+   minio get tenants t1
+   minio update tenants/status t1
+   minio update tenants/status t1
+   minio list tenants
+   minio update tenants/status t1
+   minio update tenants/status t1
+   minio update tenants/status t1
+   minio update tenants/status t1
+   minio update tenants/status t1
+   kube  get secrets t1-config-0f4e2edc973cb7f1
+   kube  get secrets t1-env-configuration
+   kube  get secrets oidc
+   kube  get secrets t1-config-sources
+   kube  create secrets t1-config-f60fa59f587dfaae
+   kube  get secrets t1-config-sources
+   kube  update secrets t1-config-sources
+   kube  create statefulsets t1-pool-1
+   kube  list pods v1.min.io/pool=pool-0
+   event Normal ConfigurationRendered Configuration f60fa59f587dfaae goes into the pod templates
+   event Normal PoolCreated Tenant pool pool-1 created
+-- sync: ok, error: MinIO is restarting
+   minio get tenants t1
+   minio update tenants/status t1
+   minio list tenants
+   minio update tenants/status t1
+   kube  get secrets t1-config-f60fa59f587dfaae
+   kube  get secrets t1-env-configuration
+   kube  get secrets oidc
+   kube  get secrets t1-config-sources
+   kube  create secrets t1-config-f60fa59f587dfaae
+-- sync: ok
+   minio get tenants t1
+   minio update tenants/status t1
+   minio list tenants
+   minio update tenants/status t1
+   kube  get secrets t1-config-f60fa59f587dfaae
+   kube  get secrets t1-env-configuration
+   kube  get secrets oidc
+   kube  get secrets t1-config-sources
+   kube  create secrets t1-config-f60fa59f587dfaae
+   kube  update statefulsets t1-pool-0
+   kube  list secrets v1.min.io/rendered-configuration,v1.min.io/tenant=t1
+   kube  list persistentvolumeclaims v1.min.io/pool=pool-0,v1.min.io/tenant=t1
+   kube  list persistentvolumeclaims v1.min.io/pool=pool-1,v1.min.io/tenant=t1
+   kube  get secrets minio-prom-additional-scrape-config
+-- sync: ok
+   minio get tenants t1
+   minio update tenants/status t1
+   minio list tenants
+   kube  get secrets t1-config-f60fa59f587dfaae
+   kube  get secrets t1-env-configuration
+   kube  get secrets oidc
+   kube  get secrets t1-config-sources
+   kube  create secrets t1-config-f60fa59f587dfaae
+   kube  list secrets v1.min.io/rendered-configuration,v1.min.io/tenant=t1
+   kube  list persistentvolumeclaims v1.min.io/pool=pool-0,v1.min.io/tenant=t1
+   kube  list persistentvolumeclaims v1.min.io/pool=pool-1,v1.min.io/tenant=t1
+   kube  get secrets minio-prom-additional-scrape-config
+-- sync: ok
+   minio get tenants t1
+   minio update tenants/status t1
+   minio list tenants
+   kube  get secrets t1-config-f60fa59f587dfaae
+   kube  get secrets t1-env-configuration
+   kube  get secrets oidc
+   kube  get secrets t1-config-sources
+   kube  create secrets t1-config-f60fa59f587dfaae
+   kube  list secrets v1.min.io/rendered-configuration,v1.min.io/tenant=t1
+   kube  list persistentvolumeclaims v1.min.io/pool=pool-0,v1.min.io/tenant=t1
+   kube  list persistentvolumeclaims v1.min.io/pool=pool-1,v1.min.io/tenant=t1
+   kube  get secrets minio-prom-additional-scrape-config
+-- sync: ok
+   minio get tenants t1
+   minio update tenants/status t1
+   minio list tenants
+   kube  get secrets t1-config-f60fa59f587dfaae
+   kube  get secrets t1-env-configuration
+   kube  get secrets oidc
+   kube  get secrets t1-config-sources
+   kube  create secrets t1-config-f60fa59f587dfaae
+   kube  list secrets v1.min.io/rendered-configuration,v1.min.io/tenant=t1
+   kube  list persistentvolumeclaims v1.min.io/pool=pool-0,v1.min.io/tenant=t1
+   kube  list persistentvolumeclaims v1.min.io/pool=pool-1,v1.min.io/tenant=t1
+   kube  get secrets minio-prom-additional-scrape-config
+== state: "Initialized", replicas 0, waiting on ready false
+   pool t1-pool-0 PoolInitialized
+   pool t1-pool-1 PoolInitialized
+   configuration applied f60fa59f587dfaae pending ""
+   statefulset t1-pool-0 generation 2 replicas 4  minio=minio:v1,sidecar=sidecar:v1 target ""
+   statefulset t1-pool-1 generation 1 replicas 4  minio=minio:v1,sidecar=sidecar:v1 target ""
+   pod t1-pool-0-0 t1-pool-0-1a1d8f21 minio=minio:v1,sidecar=sidecar:v1
+   pod t1-pool-0-1 t1-pool-0-1a1d8f21 minio=minio:v1,sidecar=sidecar:v1
+   pod t1-pool-0-2 t1-pool-0-1a1d8f21 minio=minio:v1,sidecar=sidecar:v1
+   pod t1-pool-0-3 t1-pool-0-1a1d8f21 minio=minio:v1,sidecar=sidecar:v1
+   pod t1-pool-1-0 t1-pool-1-48d53ef7 minio=minio:v1,sidecar=sidecar:v1
+   pod t1-pool-1-1 t1-pool-1-48d53ef7 minio=minio:v1,sidecar=sidecar:v1
+   pod t1-pool-1-2 t1-pool-1-48d53ef7 minio=minio:v1,sidecar=sidecar:v1
+   pod t1-pool-1-3 t1-pool-1-48d53ef7 minio=minio:v1,sidecar=sidecar:v1

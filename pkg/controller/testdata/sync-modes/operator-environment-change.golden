@@ -1,0 +1,194 @@
+# environment change, restarts by operator
+-- sync: ok, error: statefulset.apps "t1-pool-0" not found
+   minio get tenants t1
+   minio update tenants/status t1
+   minio update tenants/status t1
+   minio update tenants/status t1
+   minio update tenants/status t1
+   minio update tenants/status t1
+   minio list tenants
+   minio update tenants/status t1
+   minio update tenants/status t1
+   minio update tenants/status t1
+   minio update tenants/status t1
+   minio update tenants/status t1
+   kube  get secrets t1-env-configuration
+   kube  get secrets t1-env-configuration
+   kube  get secrets oidc
+   kube  create secrets t1-config-0f4e2edc973cb7f1
+   kube  get secrets t1-config-sources
+   kube  create secrets t1-config-sources
+   kube  create services minio
+   kube  create services t1-console
+   kube  create services t1-hl
+   kube  get statefulsets t1-pool-0
+   kube  get statefulsets t1-pool-0
+   kube  create statefulsets t1-pool-0
+   event Normal ConfigurationRendered Configuration 0f4e2edc973cb7f1 goes into the pod templates
+   event Normal SvcCreated MinIO Service Created
+   event Normal SvcCreated Console Service Created
+   event Normal SvcCreated Headless Service created
+   event Normal PoolCreated Tenant pool pool-0 created
+-- sync: requeue after 1s
+   minio get tenants t1
+   minio update tenants/status t1
+   minio list tenants
+   minio update tenants/status t1
+   kube  get secrets t1-config-0f4e2edc973cb7f1
+   kube  get secrets t1-env-configuration
+   kube  get secrets oidc
+   kube  get secrets t1-config-sources
+   kube  create secrets t1-config-0f4e2edc973cb7f1
+   kube  update statefulsets t1-pool-0 (dry run)
+   kube  list controllerrevisions v1.min.io/console=t1-console,v1.min.io/pool=pool-0,v1.min.io/tenant=t1
+   kube  update statefulsets t1-pool-0
+   kube  delete-collection pods v1.min.io/prepull=t1
+   event Normal RestartTargetRecorded Target 1570b6e06cab9592 recorded; no pod needs a restart
+-- sync: ok
+   minio get tenants t1
+   minio update tenants/status t1
+   minio list tenants
+   minio update tenants/status t1
+   minio update tenants/status t1
+   kube  get secrets t1-config-0f4e2edc973cb7f1
+   kube  get secrets t1-env-configuration
+   kube  get secrets oidc
+   kube  get secrets t1-config-sources
+   kube  create secrets t1-config-0f4e2edc973cb7f1
+   kube  update statefulsets t1-pool-0 (dry run)
+   kube  list controllerrevisions v1.min.io/console=t1-console,v1.min.io/pool=pool-0,v1.min.io/tenant=t1
+   kube  list secrets v1.min.io/rendered-configuration,v1.min.io/tenant=t1
+   kube  list persistentvolumeclaims v1.min.io/pool=pool-0,v1.min.io/tenant=t1
+   kube  get secrets minio-prom-additional-scrape-config
+   event Normal RestartDone Every pod runs the target 1570b6e06cab9592
+-- sync: ok
+   minio get tenants t1
+   minio update tenants/status t1
+   minio list tenants
+   kube  get secrets t1-config-0f4e2edc973cb7f1
+   kube  get secrets t1-env-configuration
+   kube  get secrets oidc
+   kube  get secrets t1-config-sources
+   kube  create secrets t1-config-0f4e2edc973cb7f1
+   kube  update statefulsets t1-pool-0 (dry run)
+   kube  list controllerrevisions v1.min.io/console=t1-console,v1.min.io/pool=pool-0,v1.min.io/tenant=t1
+   kube  list secrets v1.min.io/rendered-configuration,v1.min.io/tenant=t1
+   kube  list persistentvolumeclaims v1.min.io/pool=pool-0,v1.min.io/tenant=t1
+   kube  get secrets minio-prom-additional-scrape-config
+== state: "Initialized", replicas 0, waiting on ready false
+   pool t1-pool-0 PoolInitialized
+   restart Done class None target 1570b6e06cab9592
+   configuration applied 0f4e2edc973cb7f1 pending ""
+   statefulset t1-pool-0 generation 1 replicas 4 OnDelete minio=minio:v1,sidecar=sidecar:v1 target "1570b6e06cab9592"
+   pod t1-pool-0-0 t1-pool-0-1a1d8f21 minio=minio:v1,sidecar=sidecar:v1
+   pod t1-pool-0-1 t1-pool-0-1a1d8f21 minio=minio:v1,sidecar=sidecar:v1
+   pod t1-pool-0-2 t1-pool-0-1a1d8f21 minio=minio:v1,sidecar=sidecar:v1
+   pod t1-pool-0-3 t1-pool-0-1a1d8f21 minio=minio:v1,sidecar=sidecar:v1
+# the Tenant changed
+-- sync: requeue after 1s
+   minio get tenants t1
+   minio update tenants/status t1
+   minio update tenants/status t1
+   minio list tenants
+   minio update tenants/status t1
+   kube  get secrets t1-config-0f4e2edc973cb7f1
+   kube  get secrets t1-env-configuration
+   kube  get secrets oidc
+   kube  get secrets t1-config-sources
+   kube  create secrets t1-config-8ba8a645ac05990c
+   kube  get secrets t1-config-sources
+   kube  update secrets t1-config-sources
+   kube  update statefulsets t1-pool-0 (dry run)
+   kube  list controllerrevisions v1.min.io/console=t1-console,v1.min.io/pool=pool-0,v1.min.io/tenant=t1
+   kube  create pods t1-pool-0-restart-check (dry run)
+   kube  update statefulsets t1-pool-0
+   kube  delete-collection pods v1.min.io/prepull=t1
+   event Normal ConfigurationRendered Configuration 8ba8a645ac05990c goes into the pod templates
+   event Normal RestartStarted Pod templates written, target 8d30d8aa5717e820, class Servers
+-- sync: requeue after 2s
+   minio get tenants t1
+   minio update tenants/status t1
+   minio list tenants
+   minio update tenants/status t1
+   kube  get secrets t1-config-0f4e2edc973cb7f1
+   kube  get secrets t1-env-configuration
+   kube  get secrets oidc
+   kube  get secrets t1-config-sources
+   kube  create secrets t1-config-8ba8a645ac05990c
+   kube  update statefulsets t1-pool-0 (dry run)
+   kube  list controllerrevisions v1.min.io/console=t1-console,v1.min.io/pool=pool-0,v1.min.io/tenant=t1
+   kube  delete pods t1-pool-0-0
+   kube  delete pods t1-pool-0-1
+   kube  delete pods t1-pool-0-2
+   kube  delete pods t1-pool-0-3
+   event Normal RestartServers Every outdated pod deleted at once (class Servers, target 8d30d8aa5717e820)
+-- sync: ok
+   minio get tenants t1
+   minio update tenants/status t1
+   minio list tenants
+   minio update tenants/status t1
+   minio update tenants/status t1
+   kube  get secrets t1-config-8ba8a645ac05990c
+   kube  get secrets t1-env-configuration
+   kube  get secrets oidc
+   kube  get secrets t1-config-sources
+   kube  create secrets t1-config-8ba8a645ac05990c
+   kube  update statefulsets t1-pool-0 (dry run)
+   kube  list controllerrevisions v1.min.io/console=t1-console,v1.min.io/pool=pool-0,v1.min.io/tenant=t1
+   kube  list secrets v1.min.io/rendered-configuration,v1.min.io/tenant=t1
+   kube  list controllerrevisions v1.min.io/console=t1-console,v1.min.io/pool=pool-0,v1.min.io/tenant=t1
+   kube  delete secrets t1-config-0f4e2edc973cb7f1
+   kube  list persistentvolumeclaims v1.min.io/pool=pool-0,v1.min.io/tenant=t1
+   kube  get secrets minio-prom-additional-scrape-config
+   event Normal RestartDone Every pod runs the target 8d30d8aa5717e820
+-- sync: ok
+   minio get tenants t1
+   minio update tenants/status t1
+   minio list tenants
+   kube  get secrets t1-config-8ba8a645ac05990c
+   kube  get secrets t1-env-configuration
+   kube  get secrets oidc
+   kube  get secrets t1-config-sources
+   kube  create secrets t1-config-8ba8a645ac05990c
+   kube  update statefulsets t1-pool-0 (dry run)
+   kube  list controllerrevisions v1.min.io/console=t1-console,v1.min.io/pool=pool-0,v1.min.io/tenant=t1
+   kube  list secrets v1.min.io/rendered-configuration,v1.min.io/tenant=t1
+   kube  list persistentvolumeclaims v1.min.io/pool=pool-0,v1.min.io/tenant=t1
+   kube  get secrets minio-prom-additional-scrape-config
+-- sync: ok
+   minio get tenants t1
+   minio update tenants/status t1
+   minio list tenants
+   kube  get secrets t1-config-8ba8a645ac05990c
+   kube  get secrets t1-env-configuration
+   kube  get secrets oidc
+   kube  get secrets t1-config-sources
+   kube  create secrets t1-config-8ba8a645ac05990c
+   kube  update statefulsets t1-pool-0 (dry run)
+   kube  list controllerrevisions v1.min.io/console=t1-console,v1.min.io/pool=pool-0,v1.min.io/tenant=t1
+   kube  list secrets v1.min.io/rendered-configuration,v1.min.io/tenant=t1
+   kube  list persistentvolumeclaims v1.min.io/pool=pool-0,v1.min.io/tenant=t1
+   kube  get secrets minio-prom-additional-scrape-config
+-- sync: ok
+   minio get tenants t1
+   minio update tenants/status t1
+   minio list tenants
+   kube  get secrets t1-config-8ba8a645ac05990c
+   kube  get secrets t1-env-configuration
+   kube  get secrets oidc
+   kube  get secrets t1-config-sources
+   kube  create secrets t1-config-8ba8a645ac05990c
+   kube  update statefulsets t1-pool-0 (dry run)
+   kube  list controllerrevisions v1.min.io/console=t1-console,v1.min.io/pool=pool-0,v1.min.io/tenant=t1
+   kube  list secrets v1.min.io/rendered-configuration,v1.min.io/tenant=t1
+   kube  list persistentvolumeclaims v1.min.io/pool=pool-0,v1.min.io/tenant=t1
+   kube  get secrets minio-prom-additional-scrape-config
+== state: "Initialized", replicas 0, waiting on ready false
+   pool t1-pool-0 PoolInitialized
+   restart Done class None target 8d30d8aa5717e820
+   configuration applied 8ba8a645ac05990c pending ""
+   statefulset t1-pool-0 generation 2 replicas 4 OnDelete minio=minio:v1,sidecar=sidecar:v1 target "8d30d8aa5717e820"
+   pod t1-pool-0-0 t1-pool-0-c94034ff minio=minio:v1,sidecar=sidecar:v1
+   pod t1-pool-0-1 t1-pool-0-c94034ff minio=minio:v1,sidecar=sidecar:v1
+   pod t1-pool-0-2 t1-pool-0-c94034ff minio=minio:v1,sidecar=sidecar:v1
+   pod t1-pool-0-3 t1-pool-0-c94034ff minio=minio:v1,sidecar=sidecar:v1
