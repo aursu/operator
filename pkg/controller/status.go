@@ -22,227 +22,110 @@ import (
 	miniov2 "github.com/minio/operator/pkg/apis/minio.min.io/v2"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/klog/v2"
 )
 
-func (c *Controller) updateTenantStatus(ctx context.Context, tenant *miniov2.Tenant, currentState string, availableReplicas int32) (*miniov2.Tenant, error) {
-	return c.updateTenantStatusWithRetry(ctx, tenant, currentState, availableReplicas, true)
-}
+// The status writers below go through writeTenantStatus with a copy of the
+// caller's tenant: the caller's object (it may come from the informer cache)
+// is left as it is, and the tenant written is returned. On an error the copy
+// is returned as the caller had it. Each writer names the fields it owns; after
+// a conflict only those are put on the fresh read, the rest of the status
+// (the health check's fields among them) is taken as the API server has it
+// (fork note 47).
 
-func (c *Controller) updateTenantStatusWithRetry(ctx context.Context, tenant *miniov2.Tenant, currentState string, availableReplicas int32, retry bool) (*miniov2.Tenant, error) {
+func (c *Controller) updateTenantStatus(ctx context.Context, tenant *miniov2.Tenant, currentState string, availableReplicas int32) (*miniov2.Tenant, error) {
 	// If we are updating the tenant with the same status as before we are going to skip it as to avoid a resource number
 	// change and have the operator loop re-processing the tenant endlessly
 	if tenant.Status.CurrentState == currentState && tenant.Status.AvailableReplicas == availableReplicas {
 		return tenant, nil
 	}
-	// NEVER modify objects from the store. It's a read-only, local cache.
-	// You can use DeepCopy() to make a deep copy of original object and modify this copy
-	// Or create a copy manually for better performance
-	tenantCopy := tenant.DeepCopy()
-	tenantCopy.Spec = miniov2.TenantSpec{}
-	tenantCopy.Status.AvailableReplicas = availableReplicas
-	tenantCopy.Status.CurrentState = currentState
-	// If the CustomResourceSubresources feature gate is not enabled,
-	// we must use Update instead of UpdateStatus to update the Status block of the Tenant resource.
-	// UpdateStatus will not allow changes to the Spec of the resource,
-	// which is ideal for ensuring nothing other than resource status has been updated.
-	opts := metav1.UpdateOptions{}
-	t, err := c.minioClientSet.MinioV2().Tenants(tenant.Namespace).UpdateStatus(ctx, tenantCopy, opts)
-	t.EnsureDefaults()
-	if err != nil {
-		// if rejected due to conflict, get the latest tenant and retry once
-		if k8serrors.IsConflict(err) && retry {
-			klog.Info("Hit conflict issue, getting latest version of tenant")
-			tenant, err = c.minioClientSet.MinioV2().Tenants(tenant.Namespace).Get(ctx, tenant.Name, metav1.GetOptions{})
-			if err != nil {
-				return tenant, err
-			}
-			return c.updateTenantStatusWithRetry(ctx, tenant, currentState, availableReplicas, false)
-		}
-		return t, err
-	}
-	return t, nil
+	return c.writeTenantStatus(ctx, tenant.DeepCopy(), false, func(status *miniov2.TenantStatus) {
+		status.CurrentState = currentState
+		status.AvailableReplicas = availableReplicas
+	})
 }
 
+// updatePoolStatus writes the caller's status as it is: its callers change the
+// pool entries and, with them, other fields (the decommission sets the current
+// state and WaitingOnReady). After a conflict the caller's status goes on the
+// fresh read with the health fields of the fresh read: the health check is the
+// only other writer, and it writes only those. Before, the retry wrote the
+// fresh read as it was and reported success: the caller's change was lost
+// (fork note 47).
 func (c *Controller) updatePoolStatus(ctx context.Context, tenant *miniov2.Tenant) (*miniov2.Tenant, error) {
-	return c.updatePoolStatusWithRetry(ctx, tenant, true)
-}
-
-func (c *Controller) updatePoolStatusWithRetry(ctx context.Context, tenant *miniov2.Tenant, retry bool) (*miniov2.Tenant, error) {
-	// NEVER modify objects from the store. It's a read-only, local cache.
-	// You can use DeepCopy() to make a deep copy of original object and modify this copy
-	// Or create a copy manually for better performance
-	tenantCopy := tenant.DeepCopy()
-	tenantCopy.Spec = miniov2.TenantSpec{}
-	tenantCopy.Status = *tenant.Status.DeepCopy()
-	tenantCopy.Status.Pools = tenant.Status.Pools
-	// If the CustomResourceSubresources feature gate is not enabled,
-	// we must use Update instead of UpdateStatus to update the Status block of the Tenant resource.
-	// UpdateStatus will not allow changes to the Spec of the resource,
-	// which is ideal for ensuring nothing other than resource status has been updated.
-	opts := metav1.UpdateOptions{}
-	t, err := c.minioClientSet.MinioV2().Tenants(tenant.Namespace).UpdateStatus(ctx, tenantCopy, opts)
-	if err == nil {
-		// a failed update may return no object
-		t.EnsureDefaults()
-	}
-	if err != nil {
-		// if rejected due to conflict, get the latest tenant and retry once
-		if k8serrors.IsConflict(err) && retry {
-			klog.Info("Hit conflict issue, getting latest version of tenant")
-			tenant, err = c.minioClientSet.MinioV2().Tenants(tenant.Namespace).Get(ctx, tenant.Name, metav1.GetOptions{})
-			if err != nil {
-				return tenant, err
-			}
-			return c.updatePoolStatusWithRetry(ctx, tenant, false)
-		}
-		return t, err
-	}
-	return t, nil
+	want := tenant.Status.DeepCopy()
+	return c.writeTenantStatus(ctx, tenant.DeepCopy(), false, func(status *miniov2.TenantStatus) {
+		health := status.DeepCopy()
+		*status = *want.DeepCopy()
+		copyHealthFields(status, health)
+	})
 }
 
 func (c *Controller) updateCertificatesStatus(ctx context.Context, tenant *miniov2.Tenant, autoCertEnabled bool) (*miniov2.Tenant, error) {
-	return c.updateCertificatesWithRetry(ctx, tenant, autoCertEnabled, true)
-}
-
-func (c *Controller) updateCertificatesWithRetry(ctx context.Context, tenant *miniov2.Tenant, autoCertEnabled bool, retry bool) (*miniov2.Tenant, error) {
-	// NEVER modify objects from the store. It's a read-only, local cache.
-	// You can use DeepCopy() to make a deep copy of original object and modify this copy
-	// Or create a copy manually for better performance
-	tenantCopy := tenant.DeepCopy()
-	tenantCopy.Spec = miniov2.TenantSpec{}
-	tenantCopy.Status = *tenant.Status.DeepCopy()
-	tenantCopy.Status.Certificates.AutoCertEnabled = &autoCertEnabled
-	// If the CustomResourceSubresources feature gate is not enabled,
-	// we must use Update instead of UpdateStatus to update the Status block of the Tenant resource.
-	// UpdateStatus will not allow changes to the Spec of the resource,
-	// which is ideal for ensuring nothing other than resource status has been updated.
-	opts := metav1.UpdateOptions{}
-	t, err := c.minioClientSet.MinioV2().Tenants(tenant.Namespace).UpdateStatus(ctx, tenantCopy, opts)
-	t.EnsureDefaults()
-	if err != nil {
-		// if rejected due to conflict, get the latest tenant and retry once
-		if k8serrors.IsConflict(err) && retry {
-			klog.Info("Hit conflict issue, getting latest version of tenant")
-			tenant, err = c.minioClientSet.MinioV2().Tenants(tenant.Namespace).Get(ctx, tenant.Name, metav1.GetOptions{})
-			if err != nil {
-				return tenant, err
-			}
-			return c.updateCertificatesWithRetry(ctx, tenant, autoCertEnabled, false)
-		}
-		return t, err
-	}
-	return t, nil
+	return c.writeTenantStatus(ctx, tenant.DeepCopy(), false, func(status *miniov2.TenantStatus) {
+		status.Certificates.AutoCertEnabled = &autoCertEnabled
+	})
 }
 
 func (c *Controller) updateCustomCertificatesStatus(ctx context.Context, tenant *miniov2.Tenant, customCertificates *miniov2.CustomCertificates) (*miniov2.Tenant, error) {
-	// NEVER modify objects from the store. It's a read-only, local cache.
-	// You can use DeepCopy() to make a deep copy of original object and modify this copy
-	// Or create a copy manually for better performance
-	tenantCopy := tenant.DeepCopy()
-	tenantCopy.Spec = miniov2.TenantSpec{}
-	tenantCopy.Status.Certificates.CustomCertificates = customCertificates
-
-	// If the CustomResourceSubresources feature gate is not enabled,
-	// we must use Update instead of UpdateStatus to update the Status block of the Tenant resource.
-	// UpdateStatus will not allow changes to the Spec of the resource,
-	// which is ideal for ensuring nothing other than resource status has been updated.
-	opts := metav1.UpdateOptions{}
-	t, err := c.minioClientSet.MinioV2().Tenants(tenant.Namespace).UpdateStatus(ctx, tenantCopy, opts)
-	t.EnsureDefaults()
-
-	if err != nil {
-		return t, err
-	}
-	return t, nil
+	return c.writeTenantStatus(ctx, tenant.DeepCopy(), false, func(status *miniov2.TenantStatus) {
+		status.Certificates.CustomCertificates = customCertificates
+	})
 }
 
 func (c *Controller) updateProvisionedUsersStatus(ctx context.Context, tenant *miniov2.Tenant, provisionedUsers bool) (*miniov2.Tenant, error) {
-	return c.updateProvisionedUsersWithRetry(ctx, tenant, provisionedUsers, true)
-}
-
-func (c *Controller) updateProvisionedUsersWithRetry(ctx context.Context, tenant *miniov2.Tenant, provisionedUsers bool, retry bool) (*miniov2.Tenant, error) {
-	tenantCopy := tenant.DeepCopy()
-	tenantCopy.Spec = miniov2.TenantSpec{}
-	tenantCopy.Status = *tenant.Status.DeepCopy()
-	tenantCopy.Status.ProvisionedUsers = provisionedUsers
-	opts := metav1.UpdateOptions{}
-	t, err := c.minioClientSet.MinioV2().Tenants(tenant.Namespace).UpdateStatus(ctx, tenantCopy, opts)
-	t.EnsureDefaults()
-	if err != nil {
-		if k8serrors.IsConflict(err) && retry {
-			klog.Info("Hit conflict issue, getting latest version of tenant")
-			tenant, err = c.minioClientSet.MinioV2().Tenants(tenant.Namespace).Get(ctx, tenant.Name, metav1.GetOptions{})
-			if err != nil {
-				return tenant, err
-			}
-			return c.updateProvisionedUsersWithRetry(ctx, tenant, provisionedUsers, false)
-		}
-		return t, err
-	}
-	return t, nil
+	return c.writeTenantStatus(ctx, tenant.DeepCopy(), false, func(status *miniov2.TenantStatus) {
+		status.ProvisionedUsers = provisionedUsers
+	})
 }
 
 func (c *Controller) updateProvisionedBucketStatus(ctx context.Context, tenant *miniov2.Tenant, provisionedBuckets bool) (*miniov2.Tenant, error) {
-	return c.updateProvisionedBucketsWithRetry(ctx, tenant, provisionedBuckets, true)
-}
-
-func (c *Controller) updateProvisionedBucketsWithRetry(ctx context.Context, tenant *miniov2.Tenant, provisionedBuckets bool, retry bool) (*miniov2.Tenant, error) {
-	tenantCopy := tenant.DeepCopy()
-	tenantCopy.Spec = miniov2.TenantSpec{}
-	tenantCopy.Status = *tenant.Status.DeepCopy()
-	tenantCopy.Status.ProvisionedBuckets = provisionedBuckets
-	opts := metav1.UpdateOptions{}
-	t, err := c.minioClientSet.MinioV2().Tenants(tenant.Namespace).UpdateStatus(ctx, tenantCopy, opts)
-	t.EnsureDefaults()
-	if err != nil {
-		if k8serrors.IsConflict(err) && retry {
-			klog.Info("Hit conflict issue, getting latest version of tenant")
-			tenant, err = c.minioClientSet.MinioV2().Tenants(tenant.Namespace).Get(ctx, tenant.Name, metav1.GetOptions{})
-			if err != nil {
-				return tenant, err
-			}
-			return c.updateProvisionedBucketsWithRetry(ctx, tenant, provisionedBuckets, false)
-		}
-		return t, err
-	}
-	return t, nil
+	return c.writeTenantStatus(ctx, tenant.DeepCopy(), false, func(status *miniov2.TenantStatus) {
+		status.ProvisionedBuckets = provisionedBuckets
+	})
 }
 
 func (c *Controller) updateTenantSyncVersion(ctx context.Context, tenant *miniov2.Tenant, syncVersion string) (*miniov2.Tenant, error) {
-	return c.updateTenantSyncVersionWithRetry(ctx, tenant, syncVersion, true)
-}
-
-func (c *Controller) updateTenantSyncVersionWithRetry(ctx context.Context, tenant *miniov2.Tenant, syncVersion string, retry bool) (*miniov2.Tenant, error) {
 	// If we are updating the tenant with the same sync version as before we are going to skip it as to avoid a resource number
 	// change and have the operator loop re-processing the tenant endlessly
 	if tenant.Status.SyncVersion == syncVersion {
 		return tenant, nil
 	}
-	// NEVER modify objects from the store. It's a read-only, local cache.
-	// You can use DeepCopy() to make a deep copy of original object and modify this copy
-	// Or create a copy manually for better performance
-	tenantCopy := tenant.DeepCopy()
-	tenantCopy.Spec = miniov2.TenantSpec{}
-	tenantCopy.Status.SyncVersion = syncVersion
-	// If the CustomResourceSubresources feature gate is not enabled,
-	// we must use Update instead of UpdateStatus to update the Status block of the Tenant resource.
-	// UpdateStatus will not allow changes to the Spec of the resource,
-	// which is ideal for ensuring nothing other than resource status has been updated.
-	opts := metav1.UpdateOptions{}
-	t, err := c.minioClientSet.MinioV2().Tenants(tenant.Namespace).UpdateStatus(ctx, tenantCopy, opts)
-	t.EnsureDefaults()
-	if err != nil {
-		// if rejected due to conflict, get the latest tenant and retry once
-		if k8serrors.IsConflict(err) && retry {
-			klog.Info("Hit conflict issue, getting latest version of tenant to update version")
-			tenant, err = c.minioClientSet.MinioV2().Tenants(tenant.Namespace).Get(ctx, tenant.Name, metav1.GetOptions{})
-			if err != nil {
-				return tenant, err
-			}
-			return c.updateTenantSyncVersionWithRetry(ctx, tenant, syncVersion, false)
+	return c.writeTenantStatus(ctx, tenant.DeepCopy(), false, func(status *miniov2.TenantStatus) {
+		status.SyncVersion = syncVersion
+	})
+}
+
+// statusWriteAttempts is how often writeTenantStatus tries a write on
+// conflicts, each time on a fresh read.
+const statusWriteAttempts = 5
+
+// writeTenantStatus writes the tenant's status with mutate applied: to the
+// tenant as the caller has it, and after a conflict to a fresh read of it, up
+// to statusWriteAttempts times. Other writers of the status (the health check
+// writes every second while a tenant is not green) can win more than one
+// round (fork note 41). With checkGeneration, a fresh read whose generation
+// differs from the caller's gives errTenantChanged: the caller decided for an
+// older spec. On success *tenant is the tenant as written (fork note 47).
+func (c *Controller) writeTenantStatus(ctx context.Context, tenant *miniov2.Tenant, checkGeneration bool, mutate func(*miniov2.TenantStatus)) (*miniov2.Tenant, error) {
+	base := tenant
+	for attempt := 0; ; attempt++ {
+		update := base.DeepCopy()
+		update.Spec = miniov2.TenantSpec{}
+		mutate(&update.Status)
+		t, err := c.minioClientSet.MinioV2().Tenants(base.Namespace).UpdateStatus(ctx, update, metav1.UpdateOptions{})
+		if err == nil {
+			t.EnsureDefaults()
+			*tenant = *t
+			return tenant, nil
 		}
-		return t, err
+		if !k8serrors.IsConflict(err) || attempt >= statusWriteAttempts-1 {
+			return tenant, err
+		}
+		if base, err = c.minioClientSet.MinioV2().Tenants(tenant.Namespace).Get(ctx, tenant.Name, metav1.GetOptions{}); err != nil {
+			return tenant, err
+		}
+		if checkGeneration && base.Generation != tenant.Generation {
+			return tenant, errTenantChanged
+		}
 	}
-	return t, nil
 }
