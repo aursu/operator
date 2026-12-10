@@ -97,6 +97,7 @@ func TestBrokenPodWriteIsNotHeldByHealth(t *testing.T) {
 	}
 	b := newRestartBench(t, miniov2.HealthStatusYellow, objs...)
 	b.addPods(pods...)
+	b.sync(fixed) // the configuration check (fork note 54)
 	b.sync(fixed)
 	if !b.templateWritten() {
 		t.Fatal("the templates are not written")

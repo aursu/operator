@@ -46,6 +46,10 @@ type restartBench struct {
 	kube     *fake.Clientset
 	recorder *record.FakeRecorder
 	tenant   *miniov2.Tenant
+	// checkExit and checkMessage are what a configuration check pod ends
+	// with (fork note 54): exit 0, valid, unless a test says otherwise.
+	checkExit    int32
+	checkMessage string
 }
 
 // benchTemplate is a pool template; env stands for its configuration.
@@ -141,7 +145,29 @@ func newRestartBench(t *testing.T, health miniov2.HealthStatus, objs ...runtime.
 		podInformer:         newPodIndexer(),
 		restartExpectations: restarts.NewExpectations(restarts.DefaultExpectationsTTL),
 	}
-	return &restartBench{t: t, c: c, kube: kube, recorder: recorder, tenant: tenant}
+	b := &restartBench{t: t, c: c, kube: kube, recorder: recorder, tenant: tenant}
+	// the kubelet: a configuration check pod runs at once and ends
+	kube.PrependReactor("create", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if pod, ok := action.(k8stesting.CreateActionImpl).GetObject().(*corev1.Pod); ok && pod.Labels[configCheckLabel] != "" {
+			endConfigCheck(pod, b.checkExit, b.checkMessage)
+		}
+		return false, nil, nil
+	})
+	return b
+}
+
+// endConfigCheck plays the kubelet for a configuration check pod: its minio
+// container ended with exit and, as FallbackToLogsOnError does on an error,
+// message.
+func endConfigCheck(pod *corev1.Pod, exit int32, message string) {
+	pod.Status.Phase = corev1.PodSucceeded
+	if exit != 0 {
+		pod.Status.Phase = corev1.PodFailed
+	}
+	pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
+		Name:  miniov2.MinIOServerName,
+		State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: exit, Message: message}},
+	}}
 }
 
 func (b *restartBench) addPods(pods ...*corev1.Pod) {
@@ -216,6 +242,10 @@ func TestServersChangeWithBrokenPod(t *testing.T) {
 	b := newRestartBench(t, miniov2.HealthStatusYellow, objs...)
 	b.addPods(pods...)
 
+	b.sync(fixed)
+	if b.phase() != miniov2.RestartPhaseValidating {
+		t.Fatalf("phase %q, want Validating: the configuration check first (fork note 54)", b.phase())
+	}
 	b.sync(fixed)
 	if !b.templateWritten() {
 		t.Fatal("the template is not written although a pod cannot start")

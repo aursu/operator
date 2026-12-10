@@ -498,6 +498,13 @@ From `.8` to `.9` ([notes 32](notes/32-in-place-image-patch.md),
 - a tenant whose pod images a mutating webhook rewrites, or whose pod updates a
   policy refuses, gets its pods deleted instead, as in `.8` (event
   `RestartPatchFallback`);
+- an image or configuration change is checked by the new MinIO binary before any
+  server restarts (phase `Validating`, [note 54](notes/54-config-check-pod.md)):
+  a configuration it refuses restarts nothing (`Failed`,
+  `RestartConfigurationInvalid`). Images before the MinIO release with
+  `--check-config` skip the check, with a Warning event
+  `RestartConfigurationNotChecked` ([install.md](install.md), "The configuration
+  check");
 - the opt-out (`v1.min.io/restarts: statefulset`) no longer gets MinIO's
   in-place update before the StatefulSet rolls a new image: the admin call
   `mc admin update` makes, sent by the Operator with artifacts it served on port

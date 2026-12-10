@@ -59,6 +59,9 @@ func (b *restartBench) prePullKubelet(pullable string) {
 	}
 	for i := range list.Items {
 		p := list.Items[i].DeepCopy()
+		if p.Labels[configCheckLabel] != "" {
+			continue
+		}
 		if p.Spec.Containers[0].Image == pullable {
 			p.Status.Phase = corev1.PodSucceeded
 			p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "pull", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{}}}}

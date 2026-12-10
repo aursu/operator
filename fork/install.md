@@ -180,6 +180,31 @@ fix), when a pod cannot start (every outdated pod is replaced with it: alone on
 the new revision it could not join the others), or when a pool is being added
 (its servers wait for the others).
 
+**The configuration check.** Before an image or configuration change restarts every
+server, the new MinIO binary checks the new configuration ([note
+54](notes/54-config-check-pod.md)). The Operator runs one short-lived pod per pool,
+`<pool StatefulSet>-config-check`, from the new pod template, with
+`minio server --check-config`: it reads `config.env`, the environment and the
+arguments as a real start does, and starts no server. While it runs the phase is
+`Validating` (a few seconds). Then:
+
+- valid: the templates are written and the restart goes on;
+- refused: nothing restarts, the phase is `Failed` (event
+  `RestartConfigurationInvalid`) and the message names the settings by name, never
+  a value, for example `api: MINIO_API_REQUESTS_MAX (ignored)`. A setting the
+  servers would only log and run without (`ignored`) is refused like one they
+  would not start with (`fatal`). Fix the Tenant or the configuration Secret: the
+  next change is checked again;
+- the check did not run (it failed, timed out after 120 s, or its pod did not
+  start): nothing restarts, `Failed` (`RestartConfigurationCheckFailed`), tried
+  again every minute;
+- an image without the check (MinIO releases before `--check-config`): the
+  change goes on unchecked, with a Warning event `RestartConfigurationNotChecked`.
+
+The check pod carries no tenant label, so no Service, health check or disruption
+budget counts it; it asks for 100m CPU and 256Mi of memory, and it is deleted when
+the phase moves on.
+
 **Removing a pool.** Decommission it first (`mc admin decommission start`),
 wait until `mc admin decommission status` says it is complete, then remove it
 from `spec.pools`. The remaining servers restart once, together, without it;
@@ -208,7 +233,7 @@ pull takes (`Failed`, `RestartPrePullRefused` otherwise). The pods that pull exi
 while the phase is `PrePulling`: when the restart is held, refused (also part way
 through the nodes) or replaced, they are deleted, so a wrong tag does not keep its
 share of the quota against the corrected image ([note 49](notes/49-prepull-sweep.md)). `status.restart` shows the target, the class,
-the phase (`Blocked`, `PrePulling`, `Applying`, `Failed`, `Done`) and the pods
+the phase (`Blocked`, `PrePulling`, `Validating`, `Applying`, `Failed`, `Done`) and the pods
 updated; a pod patched in place counts once its new containers run. The tenant's
 state is `Restarting MinIO Pods` while servers restart and `Updating MinIO Pods`
 for a sidecar or metadata change. Events `Restart*` say what happened:
