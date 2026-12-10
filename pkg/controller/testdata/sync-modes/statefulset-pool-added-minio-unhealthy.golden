@@ -103,6 +103,8 @@
    kube  get secrets oidc
    kube  get secrets t1-config-sources
    kube  create secrets t1-config-f60fa59f587dfaae
+   kube  get secrets t1-config-sources
+   kube  update secrets t1-config-sources
    kube  list pods v1.min.io/pool=pool-0
 -- sync: ok, error: 
    minio get tenants t1

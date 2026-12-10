@@ -101,6 +101,8 @@
    kube  get secrets oidc
    kube  get secrets t1-config-sources
    kube  create secrets t1-config-8ba8a645ac05990c
+   kube  get secrets t1-config-sources
+   kube  update secrets t1-config-sources
    kube  list secrets v1.min.io/rendered-configuration,v1.min.io/tenant=t1
    kube  list persistentvolumeclaims v1.min.io/pool=pool-0,v1.min.io/tenant=t1
    kube  get secrets minio-prom-additional-scrape-config

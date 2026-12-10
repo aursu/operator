@@ -94,3 +94,4 @@ A release `v7.1.1-aursu.<N>` is a pull request, then a tag; the tag starts
 | 47 | [One writer for the tenant status: a pool change no longer lost on a conflict](notes/47-status-writer.md) |
 | 48 | [syncHandler split by restart mode, and how the split was shown to change nothing](notes/48-sync-by-restart-mode.md) |
 | 49 | [pre-pull pods exist only while the status says PrePulling](notes/49-prepull-sweep.md) |
+| 50 | [the sources of a replaced configuration go once the status names the new one](notes/50-config-sources-prune.md) |

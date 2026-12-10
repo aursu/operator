@@ -106,6 +106,8 @@
    kube  get secrets oidc
    kube  get secrets t1-config-sources
    kube  create secrets t1-config-f60fa59f587dfaae
+   kube  get secrets t1-config-sources
+   kube  update secrets t1-config-sources
 -- sync: ok, error: Pool 2 is running incorrect image version, all pools are required to be on the same MinIO version. Attempting update of the inconsistent pool
    minio get tenants t1
    minio update tenants/status t1
