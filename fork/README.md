@@ -88,3 +88,4 @@ A release `v7.1.1-aursu.<N>` is a pull request, then a tag; the tag starts
 | 41 | [The restart status is written before its event, and survives conflicts](notes/41-restart-status-write.md) |
 | 42 | [Pre-pull pods go when the pre-pull ends; each node's pool; the opt-out clears the restart](notes/42-prepull-cleanup.md) |
 | 43 | [The sources of the applied configuration survive a failed status write](notes/43-config-sources-window.md) |
+| 44 | [Fewer API calls per sync: the Secret cache, no unused reads, no dry run for nothing](notes/44-api-savings-a.md) |

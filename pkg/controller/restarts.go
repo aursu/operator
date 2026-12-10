@@ -178,8 +178,9 @@ func (c *Controller) syncRestarts(ctx context.Context, tenant *miniov2.Tenant, p
 			return c.restartBlocked(ctx, tenant, view, holding)
 		}
 		prePulling := sameTarget && status.Phase == miniov2.RestartPhasePrePulling
-		if !prePulling {
-			// once per target, before the pre-pull
+		if !prePulling && view.class != restarts.ClassNone {
+			// once per target, before the pre-pull; a target that restarts no
+			// pod (only recorded) creates no pod from the new template either
 			if err := c.validateRestart(ctx, view); err != nil {
 				return c.restartFailed(ctx, tenant, view, "RestartValidationFailed",
 					fmt.Sprintf("The new pod template is not accepted: %v", err))
