@@ -123,3 +123,25 @@ func TestDesiredStatefulSetCached(t *testing.T) {
 		t.Error("no new dry run after the ttl")
 	}
 }
+
+// Entries past the ttl go with the next put: the entry of a StatefulSet that
+// is gone does not stay for the life of the Operator (fork note 53). An entry
+// within the ttl stays.
+func TestDryRunCacheDropsEntriesPastTheTTL(t *testing.T) {
+	d := newDryRunCache()
+	ss := restartSS("x", "minio:v1")
+	now := time.Now()
+	for _, name := range []string{"ns/gone-0", "ns/gone-1", "ns/gone-2"} {
+		d.put(name, "k", ss, now.Add(-2*dryRunTTL))
+	}
+	d.put("ns/recent", "k", ss, now.Add(-dryRunTTL/2))
+	d.put("ns/live", "k", ss, now)
+	if len(d.entries) != 2 {
+		t.Errorf("%d entries, want 2 (recent and live)", len(d.entries))
+	}
+	for _, name := range []string{"ns/recent", "ns/live"} {
+		if d.get(name, "k", now) == nil {
+			t.Errorf("entry %s within the ttl is gone", name)
+		}
+	}
+}
