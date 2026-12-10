@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -907,4 +908,83 @@ func TestSourcesKeptAcrossAFailedStatusWrite(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A confirmed rotation of a Secret value: once the status names the new
+// configuration, the sources Secret keeps only its sources. Before, it kept
+// those of the configuration replaced, with the old value, until the next
+// configuration change (fork note 50, review 08 1.4).
+func TestSourcesOfAReplacedConfigurationGo(t *testing.T) {
+	ctx := context.Background()
+	base := configTenant()
+	kube := fake.NewSimpleClientset(
+		secret("t1-env-configuration", map[string]string{"config.env": configEnv("OLDPASSWORD")}),
+		secret("oidc", map[string]string{"secret": "s1"}),
+	)
+	c, _ := configController(kube, base)
+	_, status, err := syncAt(t, c, base, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h1 := status.Applied
+	if _, err := kube.CoreV1().Secrets("ns").Update(ctx, secret("t1-env-configuration", map[string]string{"config.env": configEnv("NEWPASSWORD")}), metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, status, err = syncAt(t, c, base, status, nil); err != nil {
+		t.Fatal(err)
+	}
+	if status.Pending == "" {
+		t.Fatalf("status %+v: want the new value pending", status)
+	}
+	confirm := map[string]string{miniov2.ApplyConfigurationAnnotation: status.Pending}
+	if _, status, err = syncAt(t, c, base, status, confirm); err != nil {
+		t.Fatal(err)
+	}
+	h2 := status.Applied
+	if h2 == h1 || status.Pending != "" {
+		t.Fatalf("status %+v: the rotation is not applied", status)
+	}
+	sources := func() *corev1.Secret {
+		s, err := kube.CoreV1().Secrets("ns").Get(ctx, configuration.SourcesSecretName(base), metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	// The sync that confirmed wrote the decision beside the applied sources,
+	// before the status named it (note 43): both are there.
+	if _, ok := sources().Data[configuration.SourcesKey(h1)]; !ok {
+		t.Fatalf("the sources of %s are gone before the status named %s", h1, h2)
+	}
+	if _, status, err = syncAt(t, c, base, status, confirm); err != nil {
+		t.Fatal(err)
+	}
+	s := sources()
+	for key, value := range s.Data {
+		if strings.Contains(string(value), "OLDPASSWORD") {
+			t.Errorf("%s still holds the rotated value", key)
+		}
+	}
+	if _, ok := s.Data[configuration.SourcesKey(h2)]; !ok || len(s.Data) != 2 {
+		t.Errorf("keys %v: want the sources of %s and the key of the old format", sortedKeys(s.Data), h2)
+	}
+	// and then nothing more is written
+	kube.ClearActions()
+	if _, _, err = syncAt(t, c, base, status, confirm); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range kube.Actions() {
+		if a.GetVerb() == "update" && a.GetResource().Resource == "secrets" {
+			t.Errorf("the sources Secret written again in a sync with nothing to change")
+		}
+	}
+}
+
+func sortedKeys(data map[string][]byte) []string {
+	keys := make([]string, 0, len(data))
+	for k := range data {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }

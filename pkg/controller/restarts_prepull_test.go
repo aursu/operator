@@ -27,6 +27,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 )
 
@@ -56,23 +57,23 @@ func prePullBench(t *testing.T) (*restartBench, corev1.PodTemplateSpec) {
 	}
 	b := newRestartBench(t, miniov2.HealthStatusGreen, ss, benchRevision(t, ss, "rev1", old), pods[0], pods[1])
 	b.addPods(pods...)
-	deleteCollectionOfPods(b)
+	deleteCollectionOfPods(b.kube)
 	return b, old
 }
 
 // deleteCollectionOfPods makes the fake clientset carry out a DeleteCollection
 // of pods by label selector, which its tracker does not do by itself.
-func deleteCollectionOfPods(b *restartBench) {
-	b.kube.PrependReactor("delete-collection", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
+func deleteCollectionOfPods(kube *fake.Clientset) {
+	kube.PrependReactor("delete-collection", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
 		dc := action.(k8stesting.DeleteCollectionActionImpl)
-		list, err := b.kube.Tracker().List(corev1.SchemeGroupVersion.WithResource("pods"), corev1.SchemeGroupVersion.WithKind("Pod"), dc.GetNamespace())
+		list, err := kube.Tracker().List(corev1.SchemeGroupVersion.WithResource("pods"), corev1.SchemeGroupVersion.WithKind("Pod"), dc.GetNamespace())
 		if err != nil {
 			return true, nil, err
 		}
 		selector := dc.GetListRestrictions().Labels
 		for _, item := range list.(*corev1.PodList).Items {
 			if selector.Matches(labels.Set(item.Labels)) {
-				if err := b.kube.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("pods"), item.Namespace, item.Name); err != nil {
+				if err := kube.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("pods"), item.Namespace, item.Name); err != nil {
 					return true, nil, err
 				}
 			}
