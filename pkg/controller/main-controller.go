@@ -206,6 +206,9 @@ type Controller struct {
 	// which ones the garbage collection looks at, without an API call per
 	// sync (fork note 44). nil in tests that do not set it.
 	tenantSecrets cache.Indexer
+	// renderedCredentials caches the parsed configuration of rendered
+	// Secrets for getTenantCredentials (fork note 46).
+	renderedCredentials *credentialsCache
 
 	// healthCheckQueue is a rate limited work queue. This is used to queue work to be
 	// processed instead of performing it as soon as a change happens. This
@@ -290,6 +293,7 @@ func NewController(
 		revisionLister:            revisionInformer.Lister(),
 		revisionListerSynced:      revisionInformer.Informer().HasSynced,
 		dryRuns:                   newDryRunCache(),
+		renderedCredentials:       &credentialsCache{},
 		deploymentLister:          deploymentInformer.Lister(),
 		deploymentListerSynced:    deploymentInformer.Informer().HasSynced,
 		tenantsSynced:             tenantInformer.Informer().HasSynced,
