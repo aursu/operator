@@ -360,13 +360,13 @@ func (c *Controller) gcRenderedConfigurations(ctx context.Context, tenant *minio
 			return err
 		}
 		inUse[configurationSecretOf(&ss.Spec.Template.Spec)] = true
-		revisions, err := c.poolRevisions(ctx, ss)
-		if err != nil {
-			return err
-		}
 		names := []string{ss.Status.UpdateRevision}
 		if ss.Spec.UpdateStrategy.Type != appsv1.OnDeleteStatefulSetStrategyType {
 			names = append(names, ss.Status.CurrentRevision)
+		}
+		revisions, err := c.poolRevisions(ctx, ss, names)
+		if err != nil {
+			return err
 		}
 		for _, name := range names {
 			revision, ok := revisions[name]

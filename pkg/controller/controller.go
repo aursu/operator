@@ -44,6 +44,7 @@ import (
 	informers "github.com/minio/operator/pkg/client/informers/externalversions"
 	promclientset "github.com/prometheus-operator/prometheus-operator/pkg/client/versioned"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	kubeinformers "k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
@@ -178,6 +179,13 @@ func StartOperator(kubeconfig string) {
 	metadataInformerFactory := metadatainformer.NewSharedInformerFactory(metadataClient, time.Hour*1)
 	tenantSecretInformer := metadataInformerFactory.ForResource(corev1.SchemeGroupVersion.WithResource("secrets")).Informer()
 
+	// The ControllerRevisions of the tenants' pool StatefulSets (they carry
+	// the tenant label of the pod template), cached instead of listed from
+	// the API in every sync (fork note 45).
+	revisionInformerFactory := kubeinformers.NewSharedInformerFactoryWithOptions(kubeClient, time.Hour*1,
+		kubeinformers.WithTweakListOptions(func(options *metav1.ListOptions) { options.LabelSelector = v2.TenantLabel }))
+	revisionInformer := revisionInformerFactory.Apps().V1().ControllerRevisions()
+
 	mainController := NewController(
 		podName,
 		namespaces,
@@ -192,12 +200,14 @@ func StartOperator(kubeconfig string) {
 		minioInformerFactory.Sts().V1beta1().PolicyBindings(),
 		kubeInformerFactoryInOperatorNamespace,
 		tenantSecretInformer,
+		revisionInformer,
 	)
 
 	go kubeInformerFactory.Start(ctx.Done())
 	go minioInformerFactory.Start(ctx.Done())
 	go kubeInformerFactoryInOperatorNamespace.Start(ctx.Done())
 	go metadataInformerFactory.Start(ctx.Done())
+	go revisionInformerFactory.Start(ctx.Done())
 
 	if err = mainController.Start(ctx, cancel, 2); err != nil {
 		klog.Fatalf("Error running mainController: %s", err.Error())
