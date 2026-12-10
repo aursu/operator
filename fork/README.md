@@ -90,4 +90,5 @@ A release `v7.1.1-aursu.<N>` is a pull request, then a tag; the tag starts
 | 43 | [The sources of the applied configuration survive a failed status write](notes/43-config-sources-window.md) |
 | 44 | [Fewer API calls per sync: the Secret cache, no unused reads, no dry run for nothing](notes/44-api-savings-a.md) |
 | 45 | [The ControllerRevisions from a cache, the dry run reused while nothing changed](notes/45-api-savings-b.md) |
+| 46 | [The credentials of a rendered Secret are read once](notes/46-credentials-cache.md) |
 | 47 | [One writer for the tenant status: a pool change no longer lost on a conflict](notes/47-status-writer.md) |
