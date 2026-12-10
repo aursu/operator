@@ -221,7 +221,3 @@
    pod t1-pool-1-1 t1-pool-1-be0054ba minio=minio:v2,sidecar=sidecar:v1
    pod t1-pool-1-2 t1-pool-1-be0054ba minio=minio:v2,sidecar=sidecar:v1
    pod t1-pool-1-3 t1-pool-1-be0054ba minio=minio:v2,sidecar=sidecar:v1
-   pod t1-prepull-64e82d1b-1779f59f  pull=minio:v2
-   pod t1-prepull-64e82d1b-35971be6  pull=minio:v2
-   pod t1-prepull-64e82d1b-7c6cc41e  pull=minio:v2
-   pod t1-prepull-64e82d1b-a84cfe8a  pull=minio:v2
