@@ -57,6 +57,7 @@
    kube  create secrets t1-config-0f4e2edc973cb7f1
    kube  update statefulsets t1-pool-0 (dry run)
    kube  list controllerrevisions v1.min.io/console=t1-console,v1.min.io/pool=pool-0,v1.min.io/tenant=t1
+   kube  delete-collection pods v1.min.io/prepull=t1
    kube  list secrets v1.min.io/rendered-configuration,v1.min.io/tenant=t1
    kube  list persistentvolumeclaims v1.min.io/pool=pool-0,v1.min.io/tenant=t1
    kube  get secrets minio-prom-additional-scrape-config
@@ -158,6 +159,7 @@
    kube  update statefulsets t1-pool-1 (dry run)
    kube  list controllerrevisions v1.min.io/console=t1-console,v1.min.io/pool=pool-0,v1.min.io/tenant=t1
    kube  list controllerrevisions v1.min.io/console=t1-console,v1.min.io/pool=pool-1,v1.min.io/tenant=t1
+   kube  delete-collection pods v1.min.io/prepull=t1
    kube  list secrets v1.min.io/rendered-configuration,v1.min.io/tenant=t1
    kube  list controllerrevisions v1.min.io/console=t1-console,v1.min.io/pool=pool-0,v1.min.io/tenant=t1
    kube  list controllerrevisions v1.min.io/console=t1-console,v1.min.io/pool=pool-1,v1.min.io/tenant=t1
