@@ -96,3 +96,4 @@ A release `v7.1.1-aursu.<N>` is a pull request, then a tag; the tag starts
 | 49 | [pre-pull pods exist only while the status says PrePulling](notes/49-prepull-sweep.md) |
 | 50 | [the sources of a replaced configuration go once the status names the new one](notes/50-config-sources-prune.md) |
 | 51 | [the restart phase says Applying when the restart is applied](notes/51-restart-phase-applying.md) |
+| 52 | [a terminal pod is not a replica in place for the quota](notes/52-quota-terminal-pods.md) |

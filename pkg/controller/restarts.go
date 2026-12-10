@@ -736,6 +736,12 @@ func replacesPodsWithin(view *restartView, name string) bool {
 		if ss := statefulSetOf(view, s.Pod); ss == nil || ss.Name != name {
 			continue
 		}
+		if phase := s.Pod.Status.Phase; phase == corev1.PodFailed || phase == corev1.PodSucceeded {
+			// An evicted or ended pod holds no quota; the StatefulSet
+			// controller replaces it, and its replacement needs room (fork
+			// note 52).
+			continue
+		}
 		pods++
 		if s.Class == restarts.ClassNone {
 			continue

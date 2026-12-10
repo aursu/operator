@@ -530,6 +530,15 @@ func TestValidateRestartQuotaPoolShortOfReplicas(t *testing.T) {
 	if err := c.validateRestart(context.Background(), view); err != nil {
 		t.Errorf("the new pool has all its pods, nothing grows: %v", err)
 	}
+	// A pod evicted or ended holds no quota (fork note 52): the pool is short
+	// of it again, and its replacement needs room.
+	for _, phase := range []corev1.PodPhase{corev1.PodFailed, corev1.PodSucceeded} {
+		view.states[3].Pod = pod("t1-pool-1-1", pool1)
+		view.states[3].Pod.Status.Phase = phase
+		if err := c.validateRestart(context.Background(), view); err == nil {
+			t.Errorf("the new pool has one pod %s, the quota refuses one: the validation passed", phase)
+		}
+	}
 }
 
 // An init container turned into a native sidecar (restartPolicy Always)
