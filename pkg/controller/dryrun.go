@@ -37,7 +37,8 @@ const dryRunTTL = 10 * time.Minute
 // pool StatefulSet (restarts.DesiredStatefulSet). Every sync of every tenant
 // made one per pool, through admission and every webhook; for a StatefulSet
 // whose resourceVersion and candidate did not change the answer is the same
-// (fork note 45). One entry per StatefulSet.
+// (fork note 45). One entry per StatefulSet; entries past the ttl go with the
+// next put (fork note 53).
 type dryRunCache struct {
 	mu      sync.Mutex
 	entries map[string]dryRunEntry
@@ -77,6 +78,14 @@ func (d *dryRunCache) get(name, key string, now time.Time) *appsv1.StatefulSet {
 func (d *dryRunCache) put(name, key string, desired *appsv1.StatefulSet, now time.Time) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	for other, e := range d.entries {
+		// An entry past the ttl is never used again; one of a StatefulSet
+		// that is gone (a pool removed, a tenant deleted) would otherwise
+		// stay for the life of the Operator (fork note 53).
+		if now.Sub(e.at) > dryRunTTL {
+			delete(d.entries, other)
+		}
+	}
 	d.entries[name] = dryRunEntry{key: key, desired: desired.DeepCopy(), at: now}
 }
 
