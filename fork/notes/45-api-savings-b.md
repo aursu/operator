@@ -25,7 +25,8 @@ section 3, review 03 3.1). In `.9` (Alexander, 2026-12-09).
   touching the StatefulSet. Copies are handed out, so no caller changes a cached
   entry.
 - **RBAC:** `watch` on `controllerrevisions` in the ClusterRole of the chart and of
-  `resources/`.
+  `resources/`. `upgrade.md` ("From `.8` to `.9`") tells those who manage the
+  Operator's RBAC apart from the chart or `resources/` to add it (review 08).)
 
 ## Why not the obvious alternatives
 

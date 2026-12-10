@@ -485,7 +485,7 @@ From `.7` to `.8` ([notes 25](notes/25-operator-restarts-by-class.md),
   "Removing a pool").
 
 From `.8` to `.9` ([notes 32](notes/32-in-place-image-patch.md),
-[33](notes/33-remove-inplace-update.md)):
+[33](notes/33-remove-inplace-update.md), [45](notes/45-api-savings-b.md)):
 
 - the sidecar image moves to the `.9` tag. `.9` patches it into the running pods
   itself, one pod at a time: **no MinIO server restarts**. Each pod is out of the
@@ -515,3 +515,10 @@ From `.8` to `.9` ([notes 32](notes/32-in-place-image-patch.md),
   led to it is gone from the chart and from `resources/`. `helm upgrade` deletes
   it; with Kustomize, delete it by hand:
   `kubectl -n minio-operator delete service operator`.
+- the Operator's ClusterRole gets `watch` on `controllerrevisions`: `.9` keeps the
+  pools' ControllerRevisions in a cache instead of reading them in every sync
+  ([note 45](notes/45-api-savings-b.md)). `helm upgrade` and the Kustomize
+  `resources/` update the ClusterRole with the Operator. Where the Operator's RBAC
+  is managed apart from them (a ClusterRole of your own, rendered once into a
+  GitOps repository), add `watch` to the `apps` `controllerrevisions` rule before
+  the upgrade.
