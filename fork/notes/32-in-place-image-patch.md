@@ -132,7 +132,23 @@ On media-gw, Go 1.27.4:
   - the sidecar image not pre-pulled, or pre-pulled only for unknown
     revisions.
 - Kind: the CI jobs of this pull request.
-- Bench numbers: to come with the bench measurement of part 4 (KB report 16).
+- Bench numbers: below, "Measured on the bench".
+
+## Measured on the bench
+
+The `.9` candidate (master after #68) on kind, one node, a tenant of 2 pools × 4
+servers × 2 drives, `Parallel`, under load: about 4 requests per second from each
+of six watchers (four reading from the servers of one pool directly, one reading
+through the Service, one writing), MinIO `RELEASE.2026-12-10T11-34-10Z.aursu.13`.
+
+| Change | What happened | Failed requests |
+|---|---|---|
+| Operator upgrade, only the sidecar image changes | the sidecar patched in place on the 8 pods, 2 s apart; MinIO not restarted (`restarts=0`); `Done` 19 s after the upgrade | 0 of about 3,100 |
+| a new MinIO image (three runs) | pre-pull and the configuration check (note 54) 8 s, then every `minio` container patched at once; `Done` 15-16 s after the change | in a window of 1.4-2.7 s: 7-12 of about 385 reads per watcher, 0-8 of about 320 writes |
+
+The image change of the Operator before part 4 deleted every pod: 4.9 s of
+deletion and start on kind alone (above), and an Operator upgrade rolled every pod
+one at a time at 7-10 failed requests per pod (note 25).
 
 ## Limits
 
