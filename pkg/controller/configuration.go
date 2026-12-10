@@ -71,7 +71,7 @@ func (c *Controller) syncConfiguration(ctx context.Context, tenant *miniov2.Tena
 		return nil, err
 	}
 
-	applied, err := c.appliedSources(ctx, tenant)
+	applied, stale, err := c.appliedSources(ctx, tenant)
 	if err != nil {
 		return nil, err
 	}
@@ -102,12 +102,14 @@ func (c *Controller) syncConfiguration(ctx context.Context, tenant *miniov2.Tena
 	// The sources of the decision, before the status names its hash. Those
 	// of the hash the status still names are kept beside them, so a status
 	// write that fails leaves the next sync the applied sources, not the
-	// snapshot of the rendered Secret (fork note 43).
+	// snapshot of the rendered Secret (fork note 43). Once the status names
+	// the decision, the next sync writes it again without the others (stale,
+	// fork note 50).
 	appliedHash := ""
 	if tenant.Status.Configuration != nil {
 		appliedHash = tenant.Status.Configuration.Applied
 	}
-	if kept == nil || appliedHash != decision.Rendered.Hash || !equality.Semantic.DeepEqual(*kept, decision.Sources) {
+	if kept == nil || stale || appliedHash != decision.Rendered.Hash || !equality.Semantic.DeepEqual(*kept, decision.Sources) {
 		if err := c.keepSources(ctx, tenant, decision, appliedHash, kept); err != nil {
 			return nil, err
 		}
@@ -150,31 +152,38 @@ func (c *Controller) syncConfiguration(ctx context.Context, tenant *miniov2.Tena
 // Operator that did not render it, or its Secret was deleted. They are
 // those the sources Secret keeps for the applied hash, else those its
 // rendered Secret was first rendered from.
-func (c *Controller) appliedSources(ctx context.Context, tenant *miniov2.Tenant) (*configuration.Sources, error) {
+//
+// stale: the sources Secret also keeps the sources of another hash. Once the
+// status names the decision, those are of a configuration no pod runs any
+// more, possibly with the values of rotated Secrets (fork note 50).
+func (c *Controller) appliedSources(ctx context.Context, tenant *miniov2.Tenant) (*configuration.Sources, bool, error) {
 	status := tenant.Status.Configuration
 	if status == nil || status.Applied == "" {
-		return nil, nil
+		return nil, false, nil
 	}
+	stale := false
 	kept, err := c.kubeClientSet.CoreV1().Secrets(tenant.Namespace).Get(ctx, configuration.SourcesSecretName(tenant), metav1.GetOptions{})
 	switch {
 	case err == nil && metav1.IsControlledBy(kept, tenant):
+		stale = configuration.KeepsOtherSources(kept, status.Applied)
 		if sources, err := configuration.SourcesFor(kept, status.Applied); err == nil && sources != nil {
-			return sources, nil
+			return sources, stale, nil
 		}
 	case err != nil && !k8serrors.IsNotFound(err):
-		return nil, err
+		return nil, false, err
 	}
 	name := configuration.RenderedSecretName(tenant, status.Applied)
 	secret, err := c.kubeClientSet.CoreV1().Secrets(tenant.Namespace).Get(ctx, name, metav1.GetOptions{})
 	if k8serrors.IsNotFound(err) {
 		c.recorder.Event(tenant, corev1.EventTypeWarning, "ConfigurationLost",
 			fmt.Sprintf("Secret %s of the applied configuration is gone: the configuration is rendered from the Secrets as they are", name))
-		return nil, nil
+		return nil, stale, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return configuration.SourcesFromSecret(secret)
+	sources, err := configuration.SourcesFromSecret(secret)
+	return sources, stale, err
 }
 
 // keepSources writes the sources of the decision into the tenant's sources
