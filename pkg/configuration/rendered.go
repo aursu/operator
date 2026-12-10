@@ -394,3 +394,16 @@ func SourcesFromSecret(secret *corev1.Secret) (*Sources, error) {
 	}
 	return sources, nil
 }
+
+// KeepsOtherSources reports whether a sources Secret keeps the sources of a
+// configuration other than hash, under its own key. The key of the format
+// before note 43 (RenderedSourcesKey) does not count: it is rewritten with
+// every decision.
+func KeepsOtherSources(secret *corev1.Secret, hash string) bool {
+	for key := range secret.Data {
+		if strings.HasPrefix(key, "sources-") && key != SourcesKey(hash) {
+			return true
+		}
+	}
+	return false
+}

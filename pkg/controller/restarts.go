@@ -213,9 +213,6 @@ func (c *Controller) syncRestarts(ctx context.Context, tenant *miniov2.Tenant, p
 			}
 			return 0, err
 		}
-		if err := c.deletePrePullPods(ctx, tenant); err != nil {
-			return 0, err
-		}
 		if len(broken) > 0 && view.class >= restarts.ClassServersImage {
 			// The next sync restarts every server whatever the tenant's health
 			// says (below): the status does not say it is held by it (fork
@@ -614,8 +611,9 @@ func blockerList(blockers map[restarts.Blocker]string) ([]string, string) {
 	return names, strings.Join(details, "; ")
 }
 
-// setRestartStatus writes status.restart when it changed. Leaving the phase
-// PrePulling deletes the pre-pull pods.
+// setRestartStatus writes status.restart when it changed. Pre-pull pods exist
+// only while the status is PrePulling: a write that enters another phase, or
+// another target, deletes them first.
 func (c *Controller) setRestartStatus(ctx context.Context, tenant *miniov2.Tenant, view *restartView, phase miniov2.RestartPhase, blockedBy []string, message string) (*miniov2.Tenant, error) {
 	rs := &miniov2.RestartStatus{
 		Target:    view.target,
@@ -641,19 +639,23 @@ func (c *Controller) setRestartStatus(ctx context.Context, tenant *miniov2.Tenan
 	if equality.Semantic.DeepEqual(tenant.Status.Restart, rs) {
 		return tenant, nil
 	}
+	if phase != miniov2.RestartPhasePrePulling && (old == nil || old.Phase != phase || old.Target != view.target) {
+		// The pre-pull is over, or never got as far as the status: the
+		// templates are written, the restart is held or refused, the Tenant
+		// went back, or another change replaced it. Its pods would otherwise
+		// stay, one in ImagePullBackOff holding its share of the quota (fork
+		// notes 42, 49). This includes pods created by a sync whose write of
+		// PrePulling failed, and the pods of a pre-pull refused part way by
+		// the quota. They go before the write: a delete that fails leaves the
+		// status as it was, and the next sync does both again.
+		if err := c.deletePrePullPods(ctx, tenant); err != nil {
+			return tenant, err
+		}
+	}
 	if _, err := c.writeTenantStatus(ctx, tenant, true, func(status *miniov2.TenantStatus) {
 		status.Restart = rs
 	}); err != nil {
 		return tenant, err
-	}
-	if old != nil && old.Phase == miniov2.RestartPhasePrePulling && (phase != miniov2.RestartPhasePrePulling || old.Target != view.target) {
-		// The pre-pull is over: the templates are written, the restart is
-		// held or refused, or another change replaced it. Its pods would
-		// otherwise stay, a failing one in ImagePullBackOff with its share of
-		// the quota (fork note 42).
-		if err := c.deletePrePullPods(ctx, tenant); err != nil {
-			return tenant, err
-		}
 	}
 	return tenant, nil
 }

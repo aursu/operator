@@ -204,7 +204,10 @@ restarts ([note 38](notes/38-pool-removal-and-quota-review-03.md)). An image cha
 for the pods that pull the image first (the MinIO image, the sidecar image, or
 both), one per node, 100m CPU and 128Mi per image it pulls (so 200m and 256Mi
 when an Operator upgrade and a new MinIO image come together), for as long as the
-pull takes (`Failed`, `RestartPrePullRefused` otherwise). `status.restart` shows the target, the class,
+pull takes (`Failed`, `RestartPrePullRefused` otherwise). The pods that pull exist only
+while the phase is `PrePulling`: when the restart is held, refused (also part way
+through the nodes) or replaced, they are deleted, so a wrong tag does not keep its
+share of the quota against the corrected image ([note 49](notes/49-prepull-sweep.md)). `status.restart` shows the target, the class,
 the phase (`Blocked`, `PrePulling`, `Applying`, `Failed`, `Done`) and the pods
 updated; a pod patched in place counts once its new containers run. The tenant's
 state is `Restarting MinIO Pods` while servers restart and `Updating MinIO Pods`

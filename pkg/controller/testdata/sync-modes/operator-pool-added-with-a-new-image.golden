@@ -57,6 +57,7 @@
    kube  create secrets t1-config-0f4e2edc973cb7f1
    kube  update statefulsets t1-pool-0 (dry run)
    kube  list controllerrevisions v1.min.io/console=t1-console,v1.min.io/pool=pool-0,v1.min.io/tenant=t1
+   kube  delete-collection pods v1.min.io/prepull=t1
    kube  list secrets v1.min.io/rendered-configuration,v1.min.io/tenant=t1
    kube  list persistentvolumeclaims v1.min.io/pool=pool-0,v1.min.io/tenant=t1
    kube  get secrets minio-prom-additional-scrape-config
@@ -113,6 +114,8 @@
    kube  get secrets oidc
    kube  get secrets t1-config-sources
    kube  create secrets t1-config-f60fa59f587dfaae
+   kube  get secrets t1-config-sources
+   kube  update secrets t1-config-sources
    kube  update statefulsets t1-pool-0 (dry run)
    kube  update statefulsets t1-pool-1 (dry run)
    kube  list controllerrevisions v1.min.io/console=t1-console,v1.min.io/pool=pool-0,v1.min.io/tenant=t1
@@ -142,7 +145,6 @@
    kube  list pods v1.min.io/prepull=t1,v1.min.io/restart-target=64e82d1b934b3bda
    kube  update statefulsets t1-pool-0
    kube  update statefulsets t1-pool-1
-   kube  delete-collection pods v1.min.io/prepull=t1
    kube  delete-collection pods v1.min.io/prepull=t1
    event Normal RestartStarted Pod templates written, target 64e82d1b934b3bda, class Servers
 -- sync: requeue after 2s
@@ -180,6 +182,7 @@
    kube  update statefulsets t1-pool-1 (dry run)
    kube  list controllerrevisions v1.min.io/console=t1-console,v1.min.io/pool=pool-0,v1.min.io/tenant=t1
    kube  list controllerrevisions v1.min.io/console=t1-console,v1.min.io/pool=pool-1,v1.min.io/tenant=t1
+   kube  delete-collection pods v1.min.io/prepull=t1
    kube  list secrets v1.min.io/rendered-configuration,v1.min.io/tenant=t1
    kube  list controllerrevisions v1.min.io/console=t1-console,v1.min.io/pool=pool-0,v1.min.io/tenant=t1
    kube  list controllerrevisions v1.min.io/console=t1-console,v1.min.io/pool=pool-1,v1.min.io/tenant=t1
@@ -221,7 +224,3 @@
    pod t1-pool-1-1 t1-pool-1-be0054ba minio=minio:v2,sidecar=sidecar:v1
    pod t1-pool-1-2 t1-pool-1-be0054ba minio=minio:v2,sidecar=sidecar:v1
    pod t1-pool-1-3 t1-pool-1-be0054ba minio=minio:v2,sidecar=sidecar:v1
-   pod t1-prepull-64e82d1b-1779f59f  pull=minio:v2
-   pod t1-prepull-64e82d1b-35971be6  pull=minio:v2
-   pod t1-prepull-64e82d1b-7c6cc41e  pull=minio:v2
-   pod t1-prepull-64e82d1b-a84cfe8a  pull=minio:v2

@@ -99,6 +99,16 @@ Two of the bench's defects looked like Operator defects at first:
 The bench runs all 18 scenarios in under 0.2 s and gives the same traces on every
 run (checked with two regenerations and `-count=5`).
 
+**Added after the merge (review 08, item 2.4 a).** The fake clientset records a
+`DeleteCollection` but deletes nothing, so the pre-pull pods the Operator deletes
+by label stayed in the bench. Three traces (`operator-image-change`,
+`operator-image-change-minio-unhealthy`, `operator-pool-added-with-a-new-image`)
+ended with four pre-pull pods a cluster would have deleted. The bench now carries
+out the `DeleteCollection` with the reactor the pre-pull tests already used
+(`deleteCollectionOfPods`, note 42). The traces lose those four state lines each and
+nothing else: the calls to the API are the same. This had to come before the
+pre-pull fix of review 08, whose trace has to show the pods going.
+
 ## Mutation check
 
 `mutate-l6b.sh` (KB `tools/mutation-checks/`) breaks the split in 19 ways, one at a

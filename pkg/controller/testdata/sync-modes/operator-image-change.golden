@@ -57,6 +57,7 @@
    kube  create secrets t1-config-0f4e2edc973cb7f1
    kube  update statefulsets t1-pool-0 (dry run)
    kube  list controllerrevisions v1.min.io/console=t1-console,v1.min.io/pool=pool-0,v1.min.io/tenant=t1
+   kube  delete-collection pods v1.min.io/prepull=t1
    kube  list secrets v1.min.io/rendered-configuration,v1.min.io/tenant=t1
    kube  list persistentvolumeclaims v1.min.io/pool=pool-0,v1.min.io/tenant=t1
    kube  get secrets minio-prom-additional-scrape-config
@@ -119,7 +120,6 @@
    kube  list pods v1.min.io/prepull=t1,v1.min.io/restart-target=213b55170006f49a
    kube  update statefulsets t1-pool-0
    kube  delete-collection pods v1.min.io/prepull=t1
-   kube  delete-collection pods v1.min.io/prepull=t1
    event Normal RestartStarted Pod templates written, target 213b55170006f49a, class ServersImage
 -- sync: requeue after 2s
    minio get tenants t1
@@ -151,6 +151,7 @@
    kube  create secrets t1-config-0f4e2edc973cb7f1
    kube  update statefulsets t1-pool-0 (dry run)
    kube  list controllerrevisions v1.min.io/console=t1-console,v1.min.io/pool=pool-0,v1.min.io/tenant=t1
+   kube  delete-collection pods v1.min.io/prepull=t1
    kube  list secrets v1.min.io/rendered-configuration,v1.min.io/tenant=t1
    kube  list persistentvolumeclaims v1.min.io/pool=pool-0,v1.min.io/tenant=t1
    kube  get secrets minio-prom-additional-scrape-config
@@ -192,7 +193,3 @@
    pod t1-pool-0-1 t1-pool-0-d946b6c8 minio=minio:v2,sidecar=sidecar:v1
    pod t1-pool-0-2 t1-pool-0-d946b6c8 minio=minio:v2,sidecar=sidecar:v1
    pod t1-pool-0-3 t1-pool-0-d946b6c8 minio=minio:v2,sidecar=sidecar:v1
-   pod t1-prepull-213b5517-1779f59f  pull=minio:v2
-   pod t1-prepull-213b5517-35971be6  pull=minio:v2
-   pod t1-prepull-213b5517-7c6cc41e  pull=minio:v2
-   pod t1-prepull-213b5517-a84cfe8a  pull=minio:v2
