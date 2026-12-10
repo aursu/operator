@@ -25,6 +25,7 @@ import (
 	"time"
 
 	kubeinformers "k8s.io/client-go/informers"
+	appsinformers "k8s.io/client-go/informers/apps/v1"
 
 	"github.com/minio/operator/pkg/utils"
 
@@ -193,6 +194,18 @@ type Controller struct {
 	// restartExpectations remember the pods deleted for a restart until the
 	// pod informer has seen them go (fork note 22)
 	restartExpectations *restarts.Expectations
+	// revisionLister serves the ControllerRevisions of the pool StatefulSets
+	// (fork note 45); nil in tests that do not set it.
+	revisionLister       appslisters.ControllerRevisionLister
+	revisionListerSynced cache.InformerSynced
+	// dryRuns remembers the result of the server-side dry-run update of a
+	// pool StatefulSet (fork note 45).
+	dryRuns *dryRunCache
+	// tenantSecrets is the cache of the metadata of every Secret (the tenant
+	// Secret informer): whether a rendered configuration Secret exists, and
+	// which ones the garbage collection looks at, without an API call per
+	// sync (fork note 44). nil in tests that do not set it.
+	tenantSecrets cache.Indexer
 	// renderedCredentials caches the parsed configuration of rendered
 	// Secrets for getTenantCredentials (fork note 46).
 	renderedCredentials *credentialsCache
@@ -240,6 +253,7 @@ func NewController(
 	policyBindingInformer stsInformers.PolicyBindingInformer,
 	kubeInformerFactoryInOperatorNamespace kubeinformers.SharedInformerFactory,
 	tenantSecretInformer cache.SharedIndexInformer,
+	revisionInformer appsinformers.ControllerRevisionInformer,
 ) *Controller {
 	statefulSetInformer := kubeInformerFactory.Apps().V1().StatefulSets()
 	deploymentInformer := kubeInformerFactory.Apps().V1().Deployments()
@@ -276,6 +290,9 @@ func NewController(
 		statefulSetListerSynced:   statefulSetInformer.Informer().HasSynced,
 		podInformer:               podInformer,
 		restartExpectations:       restarts.NewExpectations(restarts.DefaultExpectationsTTL),
+		revisionLister:            revisionInformer.Lister(),
+		revisionListerSynced:      revisionInformer.Informer().HasSynced,
+		dryRuns:                   newDryRunCache(),
 		renderedCredentials:       &credentialsCache{},
 		deploymentLister:          deploymentInformer.Lister(),
 		deploymentListerSynced:    deploymentInformer.Informer().HasSynced,
@@ -388,6 +405,7 @@ func NewController(
 
 	// A change of a Secret a tenant renders its configuration from (fork note 27)
 	tenantSecretInformer.AddEventHandler(controller.tenantSecretHandlers())
+	controller.tenantSecrets = tenantSecretInformer.GetIndexer()
 
 	return controller
 }
@@ -435,7 +453,7 @@ func leaderRun(ctx context.Context, c *Controller, threadiness int, notification
 
 	// Wait for the caches to be synced before starting workers
 	klog.Info("Waiting for informer caches to sync")
-	if ok := cache.WaitForCacheSync(ctx.Done(), c.statefulSetListerSynced, c.deploymentListerSynced, c.tenantsSynced, c.policyBindingListerSynced, c.secretListerSynced, c.podInformer.HasSynced); !ok {
+	if ok := cache.WaitForCacheSync(ctx.Done(), c.statefulSetListerSynced, c.deploymentListerSynced, c.tenantsSynced, c.policyBindingListerSynced, c.secretListerSynced, c.podInformer.HasSynced, c.revisionListerSynced); !ok {
 		panic("failed to wait for caches to sync")
 	}
 
@@ -1291,6 +1309,11 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 
 		// check if the system config has changed
 		// if changed, minio request the systemCfg must be the same to restart.
+		// Only the RollingUpdate path uses it; with Operator-driven restarts
+		// it was read from the API and thrown away in every sync (fork note 44).
+		if restartsByOperator {
+			continue
+		}
 		expectedSystemCfg, err := c.getSystemCfgFromStatefulSet(ctx, expectedStatefulSet)
 		if err != nil {
 			return WrapResult(Result{}, err)
@@ -1299,7 +1322,7 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 		if err != nil {
 			return WrapResult(Result{}, err)
 		}
-		if !maps.Equal(expectedSystemCfg, existingSystemCfg) && !restartsByOperator {
+		if !maps.Equal(expectedSystemCfg, existingSystemCfg) {
 			// find all existing statefulSet pods and delete them
 			err = c.DeletePodsByStatefulSet(ctx, existingStatefulSet)
 			if err != nil {

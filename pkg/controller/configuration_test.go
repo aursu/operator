@@ -614,8 +614,20 @@ func revisionOf(t *testing.T, ss *appsv1.StatefulSet, name, configSecret string)
 // revision or a pod still uses stays, and so does one the tenant does not
 // own. The current revision counts only under RollingUpdate.
 func TestGCRenderedConfigurations(t *testing.T) {
-	for _, strategy := range []appsv1.StatefulSetUpdateStrategyType{appsv1.RollingUpdateStatefulSetStrategyType, appsv1.OnDeleteStatefulSetStrategyType} {
-		t.Run(string(strategy), func(t *testing.T) {
+	for _, tc := range []struct {
+		strategy appsv1.StatefulSetUpdateStrategyType
+		cached   bool
+	}{
+		{appsv1.RollingUpdateStatefulSetStrategyType, false},
+		{appsv1.OnDeleteStatefulSetStrategyType, false},
+		{appsv1.OnDeleteStatefulSetStrategyType, true},
+	} {
+		strategy := tc.strategy
+		name := string(strategy)
+		if tc.cached {
+			name += " from the Secret cache"
+		}
+		t.Run(name, func(t *testing.T) {
 			tenant := configTenant()
 			applied := renderedSecret(tenant, "aaaaaaaaaaaaaaaa", "p")
 			podUses := renderedSecret(tenant, "bbbbbbbbbbbbbbbb", "p")
@@ -647,9 +659,16 @@ func TestGCRenderedConfigurations(t *testing.T) {
 				t.Fatal(err)
 			}
 			c.statefulSetLister = appslisters.NewStatefulSetLister(ssIndexer)
+			if tc.cached {
+				c.tenantSecrets = secretCache(t, applied, podUses, templateUses, currentUses, updateUses, unused, notOwned, user)
+			}
+			kube.ClearActions()
 
 			if err := c.gcRenderedConfigurations(context.Background(), tenant, applied.Name); err != nil {
 				t.Fatal(err)
+			}
+			if tc.cached && hasAction(kube, "list", "secrets") {
+				t.Error("the Secrets were listed from the API, not from the cache (fork note 44)")
 			}
 			kept := []*corev1.Secret{applied, podUses, templateUses, updateUses, notOwned, user}
 			deleted := []*corev1.Secret{unused}
@@ -757,4 +776,135 @@ func countGets(kube *fake.Clientset, name string) int {
 		}
 	}
 	return n
+}
+
+// secretCache is the tenant Secret metadata cache with the metadata of the
+// Secrets given.
+func secretCache(t *testing.T, secrets ...*corev1.Secret) cache.Indexer {
+	t.Helper()
+	indexer := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
+	for _, s := range secrets {
+		meta := &metav1.PartialObjectMetadata{ObjectMeta: *s.ObjectMeta.DeepCopy()}
+		if err := indexer.Add(meta); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return indexer
+}
+
+func hasAction(kube *fake.Clientset, verb, resource string) bool {
+	for _, a := range kube.Actions() {
+		if a.GetVerb() == verb && a.GetResource().Resource == resource {
+			return true
+		}
+	}
+	return false
+}
+
+// A rendered Secret the Secret cache already has is not created again in
+// every sync (fork note 44).
+func TestRenderedSecretNotCreatedWhenCached(t *testing.T) {
+	base := configTenant()
+	kube := fake.NewSimpleClientset(
+		secret("t1-env-configuration", map[string]string{"config.env": configEnv("p1")}),
+		secret("oidc", map[string]string{"secret": "s1"}),
+	)
+	c, _ := configController(kube, base)
+	_, status, err := syncAt(t, c, base, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rendered, err := kube.CoreV1().Secrets("ns").Get(context.Background(), configuration.RenderedSecretName(base, status.Applied), metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.tenantSecrets = secretCache(t, rendered)
+	kube.ClearActions()
+	if _, _, err := syncAt(t, c, base, status, nil); err != nil {
+		t.Fatal(err)
+	}
+	if hasAction(kube, "create", "secrets") {
+		t.Error("the rendered Secret was created again although the cache has it")
+	}
+}
+
+// A change of the Tenant while a Secret value waits for confirmation, and
+// the status write of that sync fails: the next sync still holds the value
+// (fork note 43). The sources of the applied hash were overwritten by those
+// of the decision before; the fallback, the rendered Secret's first
+// snapshot, did not know the reference added later, so the value was applied
+// unconfirmed (review 03, 2.7).
+func TestSourcesKeptAcrossAFailedStatusWrite(t *testing.T) {
+	for _, failStatusWrite := range []bool{false, true} {
+		name := "status write succeeds (control)"
+		if failStatusWrite {
+			name = "status write fails once"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			base := configTenant()
+			kube := fake.NewSimpleClientset(
+				secret("t1-env-configuration", map[string]string{"config.env": configEnv("p1")}),
+				secret("oidc", map[string]string{"secret": "s1"}),
+			)
+			c, _ := configController(kube, base)
+			_, status, err := syncAt(t, c, base, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			optional := true
+			withOptional := base.DeepCopy()
+			withOptional.Spec.Env = append(withOptional.Spec.Env, corev1.EnvVar{
+				Name: "MINIO_OPTIONAL",
+				ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+					LocalObjectReference: corev1.LocalObjectReference{Name: "opt"}, Key: "key", Optional: &optional,
+				}},
+			})
+			if _, status, err = syncAt(t, c, withOptional, status, nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := kube.CoreV1().Secrets("ns").Create(ctx, secret("opt", map[string]string{"key": "unconfirmed"}), metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			if _, status, err = syncAt(t, c, withOptional, status, nil); err != nil {
+				t.Fatal(err)
+			}
+			if status.Pending == "" {
+				t.Fatalf("status %+v: the new Secret value should wait", status)
+			}
+
+			// a change of the Tenant: applies at once, the Secret value stays held
+			changed := withOptional.DeepCopy()
+			changed.Spec.Env = append(changed.Spec.Env, corev1.EnvVar{Name: "MINIO_BROWSER", Value: "off"})
+			if failStatusWrite {
+				failed := false
+				c.minioClientSet.(*miniofake.Clientset).PrependReactor("update", "tenants", func(k8stesting.Action) (bool, runtime.Object, error) {
+					if !failed {
+						failed = true
+						return true, nil, errors.New("the API server is away")
+					}
+					return false, nil, nil
+				})
+				if _, _, err := syncAt(t, c, changed, status, nil); err == nil {
+					t.Fatal("the status write did not fail")
+				}
+				// status is still that of the sync before
+			}
+			_, status, err = syncAt(t, c, changed, status, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rendered, err := kube.CoreV1().Secrets("ns").Get(ctx, configuration.RenderedSecretName(changed, status.Applied), metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			env := string(rendered.Data[configuration.RenderedConfigKey])
+			if !strings.Contains(env, "MINIO_BROWSER") {
+				t.Errorf("the Tenant's change is not applied:\n%s", env)
+			}
+			if strings.Contains(env, "unconfirmed") || status.Pending == "" {
+				t.Errorf("the Secret value that waited for confirmation is applied (pending %q):\n%s", status.Pending, env)
+			}
+		})
+	}
 }
