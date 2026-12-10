@@ -98,3 +98,4 @@ A release `v7.1.1-aursu.<N>` is a pull request, then a tag; the tag starts
 | 51 | [the restart phase says Applying when the restart is applied](notes/51-restart-phase-applying.md) |
 | 52 | [a terminal pod is not a replica in place for the quota](notes/52-quota-terminal-pods.md) |
 | 53 | [the dry-run cache drops entries past the ttl](notes/53-dryrun-cache-ttl.md) |
+| 54 | [the new MinIO binary checks the new configuration before every server restarts](notes/54-config-check-pod.md) |

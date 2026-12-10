@@ -166,6 +166,12 @@ func (c *Controller) syncRestarts(ctx context.Context, tenant *miniov2.Tenant, p
 	broken := brokenPods(view.states)
 
 	if !view.written {
+		if sameTarget && status.Phase == miniov2.RestartPhaseFailed && strings.HasPrefix(status.Message, configCheckRefusedPrefix) {
+			// MinIO refused this target's configuration: the same template gets
+			// the same answer, so it waits for a change of the Tenant (fork
+			// note 54).
+			return restartFailedRequeue, nil
+		}
 		// Nothing is written while a precondition holds, also not after a
 		// pre-pull: under OnDelete a pod that starts for any reason takes
 		// the template that is written. Pods that cannot start are the
@@ -174,7 +180,9 @@ func (c *Controller) syncRestarts(ctx context.Context, tenant *miniov2.Tenant, p
 			return c.restartBlocked(ctx, tenant, view, holding)
 		}
 		prePulling := sameTarget && status.Phase == miniov2.RestartPhasePrePulling
-		if !prePulling && view.class != restarts.ClassNone {
+		// Validating: the pre-pull is done and the configuration check runs
+		validating := sameTarget && status.Phase == miniov2.RestartPhaseValidating
+		if !prePulling && !validating && view.class != restarts.ClassNone {
 			// once per target, before the pre-pull; a target that restarts no
 			// pod (only recorded) creates no pod from the new template either
 			if err := c.validateRestart(ctx, view); err != nil {
@@ -182,7 +190,7 @@ func (c *Controller) syncRestarts(ctx context.Context, tenant *miniov2.Tenant, p
 					fmt.Sprintf("The new pod template is not accepted: %v", err))
 			}
 		}
-		if images, nodes := prePullNeeded(view); len(nodes) > 0 {
+		if images, nodes := prePullNeeded(view); !validating && len(nodes) > 0 {
 			done, message, err := c.prePull(ctx, tenant, view, images, nodes)
 			if k8serrors.IsForbidden(err) {
 				return c.restartFailed(ctx, tenant, view, "RestartPrePullRefused",
@@ -202,6 +210,13 @@ func (c *Controller) syncRestarts(ctx context.Context, tenant *miniov2.Tenant, p
 						fmt.Sprintf("Pulling %s on %d nodes before the restart to %s", prePullNames(images), len(nodes), view.target))
 				}
 				return restartProgressRequeue, nil
+			}
+		}
+		if view.class >= restarts.ClassServersImage {
+			// A change MinIO reads at start-up restarts every server at once:
+			// the new binary checks the new configuration first (fork note 54).
+			if wait, err := c.checkConfiguration(ctx, tenant, view, validating); wait > 0 || err != nil {
+				return wait, err
 			}
 		}
 		if err := c.writePoolTemplates(ctx, view); err != nil {

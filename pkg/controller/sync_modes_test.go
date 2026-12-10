@@ -78,6 +78,10 @@ type modeBench struct {
 	specs map[string]string
 	// serial makes the UID of each pod created unique.
 	serial int
+	// checkExit and checkMessage are what a configuration check pod ends
+	// with (fork note 54): exit 0, valid, unless a scenario says otherwise.
+	checkExit    int32
+	checkMessage string
 }
 
 // newModeBench is a bench for one restart mode. Every connection goes to a
@@ -300,7 +304,8 @@ func (b *modeBench) catchUp() {
 	b.minio.ClearActions()
 }
 
-// kubelet plays the kubelets: a pre-pull pod pulls its images and ends; a
+// kubelet plays the kubelets: a configuration check pod ends with the result
+// the scenario gives; a pre-pull pod pulls its images and ends; a
 // container whose image was changed in place is restarted on the new image
 // (a new container ID).
 func (b *modeBench) kubelet() {
@@ -313,7 +318,12 @@ func (b *modeBench) kubelet() {
 	for i := range pods.Items {
 		pod := &pods.Items[i]
 		changed := false
-		if _, ok := pod.Labels[prePullLabel]; ok {
+		if pod.Labels[configCheckLabel] != "" {
+			if pod.Status.Phase == "" || pod.Status.Phase == corev1.PodPending {
+				endConfigCheck(pod, b.checkExit, b.checkMessage)
+				changed = true
+			}
+		} else if _, ok := pod.Labels[prePullLabel]; ok {
 			if pod.Status.Phase != corev1.PodSucceeded {
 				pod.Status.Phase = corev1.PodSucceeded
 				pod.Status.ContainerStatuses = nil
@@ -512,41 +522,66 @@ func TestSyncModes(t *testing.T) {
 		added.Name = "pool-1"
 		t.Spec.Pools = append(t.Spec.Pools, *added)
 	}
+	environment := func(t *miniov2.Tenant) {
+		t.Spec.Env = append(t.Spec.Env, corev1.EnvVar{Name: "MINIO_BROWSER", Value: "off"})
+	}
+	// what a configuration check pod ends with (fork note 54); the zero value
+	// is a valid configuration
+	type check struct {
+		exit    int32
+		message string
+	}
 	scenarios := []struct {
 		name      string
 		minioDown bool
 		change    func(*miniov2.Tenant)
+		check     check
 	}{
-		{"new tenant", false, nil},
-		{"image change", false, image},
-		{"image change minio unhealthy", true, image},
-		{"environment change", false, func(t *miniov2.Tenant) {
-			t.Spec.Env = append(t.Spec.Env, corev1.EnvVar{Name: "MINIO_BROWSER", Value: "off"})
+		{"new tenant", false, nil, check{}},
+		{"image change", false, image, check{}},
+		{"image change minio unhealthy", true, image, check{}},
+		{"environment change", false, environment, check{}},
+		{"environment change refused by the check", false, environment, check{
+			2,
+			"Loading the configuration\n" + `{"check":"config","result":"invalid","findings":[{"subsystem":"storage_class","keys":["MINIO_STORAGE_CLASS_STANDARD"],"effect":"fatal"}]}`,
+		}},
+		{"environment change with an image without the check", false, environment, check{
+			1,
+			"Incorrect Usage: flag provided but not defined: -check-config",
+		}},
+		{"environment change when the check fails to run", false, environment, check{
+			1,
+			"Unable to parse MINIO_DOMAIN: Unknown value `hunter2-SECRET`",
 		}},
 		{"resources change", false, func(t *miniov2.Tenant) {
 			t.Spec.Pools[0].Resources = corev1.ResourceRequirements{
 				Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")},
 			}
-		}},
-		{"pool added", false, addPool},
-		{"pool added minio unhealthy", true, addPool},
+		}, check{}},
+		{"pool added", false, addPool, check{}},
+		{"pool added minio unhealthy", true, addPool, check{}},
 		{"pool added with a new image", false, func(t *miniov2.Tenant) {
 			addPool(t)
 			image(t)
-		}},
+		}, check{}},
 		{"restart mode switched", false, func(t *miniov2.Tenant) {
 			if t.RestartsByOperator() {
 				t.Annotations = map[string]string{miniov2.RestartsAnnotation: miniov2.RestartsStatefulSet}
 			} else {
 				delete(t.Annotations, miniov2.RestartsAnnotation)
 			}
-		}},
+		}, check{}},
 	}
 	for _, mode := range []string{"operator", "statefulset"} {
 		for _, sc := range scenarios {
+			if mode == "statefulset" && sc.check != (check{}) {
+				// the opt-out runs no configuration check
+				continue
+			}
 			name := mode + "-" + strings.ReplaceAll(sc.name, " ", "-")
 			t.Run(name, func(t *testing.T) {
 				b := newModeBench(t, mode == "statefulset", !sc.minioDown)
+				b.checkExit, b.checkMessage = sc.check.exit, sc.check.message
 				var trace strings.Builder
 				fmt.Fprintf(&trace, "# %s, restarts by %s\n", sc.name, mode)
 				b.syncs(&trace, 4)

@@ -128,7 +128,7 @@
    kube  create pods t1-prepull-64e82d1b-1779f59f
    kube  create pods t1-prepull-64e82d1b-a84cfe8a
    event Normal RestartPrePulling Pulling minio:v2 on 4 nodes before the restart to 64e82d1b934b3bda
--- sync: requeue after 1s
+-- sync: requeue after 2s
    minio get tenants t1
    minio update tenants/status t1
    minio list tenants
@@ -143,6 +143,27 @@
    kube  list controllerrevisions v1.min.io/console=t1-console,v1.min.io/pool=pool-0,v1.min.io/tenant=t1
    kube  list controllerrevisions v1.min.io/console=t1-console,v1.min.io/pool=pool-1,v1.min.io/tenant=t1
    kube  list pods v1.min.io/prepull=t1,v1.min.io/restart-target=64e82d1b934b3bda
+   kube  delete-collection pods v1.min.io/prepull=t1
+   kube  get pods t1-pool-0-config-check
+   kube  create pods t1-pool-0-config-check
+   kube  get pods t1-pool-1-config-check
+   kube  create pods t1-pool-1-config-check
+-- sync: requeue after 1s
+   minio get tenants t1
+   minio update tenants/status t1
+   minio list tenants
+   minio update tenants/status t1
+   kube  get secrets t1-config-f60fa59f587dfaae
+   kube  get secrets t1-env-configuration
+   kube  get secrets oidc
+   kube  get secrets t1-config-sources
+   kube  create secrets t1-config-f60fa59f587dfaae
+   kube  update statefulsets t1-pool-0 (dry run)
+   kube  update statefulsets t1-pool-1 (dry run)
+   kube  list controllerrevisions v1.min.io/console=t1-console,v1.min.io/pool=pool-0,v1.min.io/tenant=t1
+   kube  list controllerrevisions v1.min.io/console=t1-console,v1.min.io/pool=pool-1,v1.min.io/tenant=t1
+   kube  get pods t1-pool-0-config-check
+   kube  get pods t1-pool-1-config-check
    kube  update statefulsets t1-pool-0
    kube  update statefulsets t1-pool-1
    kube  delete-collection pods v1.min.io/prepull=t1
@@ -192,23 +213,6 @@
    kube  get secrets minio-prom-additional-scrape-config
    event Normal RestartDone Every pod runs the target 64e82d1b934b3bda
    event Normal PoolInitialized Every server restarted with the new pools: t1-pool-1
--- sync: ok
-   minio get tenants t1
-   minio update tenants/status t1
-   minio list tenants
-   kube  get secrets t1-config-f60fa59f587dfaae
-   kube  get secrets t1-env-configuration
-   kube  get secrets oidc
-   kube  get secrets t1-config-sources
-   kube  create secrets t1-config-f60fa59f587dfaae
-   kube  update statefulsets t1-pool-0 (dry run)
-   kube  update statefulsets t1-pool-1 (dry run)
-   kube  list controllerrevisions v1.min.io/console=t1-console,v1.min.io/pool=pool-0,v1.min.io/tenant=t1
-   kube  list controllerrevisions v1.min.io/console=t1-console,v1.min.io/pool=pool-1,v1.min.io/tenant=t1
-   kube  list secrets v1.min.io/rendered-configuration,v1.min.io/tenant=t1
-   kube  list persistentvolumeclaims v1.min.io/pool=pool-0,v1.min.io/tenant=t1
-   kube  list persistentvolumeclaims v1.min.io/pool=pool-1,v1.min.io/tenant=t1
-   kube  get secrets minio-prom-additional-scrape-config
 == state: "Initialized", replicas 0, waiting on ready false
    pool t1-pool-0 PoolInitialized
    pool t1-pool-1 PoolInitialized
