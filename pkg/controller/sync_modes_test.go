@@ -129,6 +129,9 @@ func newModeBench(t *testing.T, statefulSetMode, minioUp bool) *modeBench {
 	}
 	kube.PrependReactor("create", "*", dryRun)
 	kube.PrependReactor("update", "*", dryRun)
+	// The API server deletes the pods a DeleteCollection selects (the pre-pull
+	// pods); the fake clientset would keep them.
+	deleteCollectionOfPods(kube)
 	minio := miniofake.NewSimpleClientset(tenant.DeepCopy())
 	// The fake clientset stores what UpdateStatus sends, and the Operator
 	// sends the status with an empty spec: keep the spec the Tenant has now.
