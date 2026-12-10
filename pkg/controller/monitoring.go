@@ -145,20 +145,13 @@ func (w *healthWriter) write(ctx context.Context, tenant *miniov2.Tenant) (*mini
 }
 
 // updateHealthStatus writes the tenant's status with the health just computed. On a
-// conflict (the main reconcile wrote the status meanwhile) it reads the latest
-// version, puts the health fields on it and writes once more. updatePoolStatus alone
-// would write the latest version's own status on a conflict and drop the health.
+// conflict (the main reconcile wrote the status meanwhile) the health fields are
+// put on the latest version and written again (fork notes 12 and 47).
 func (c *Controller) updateHealthStatus(ctx context.Context, tenant *miniov2.Tenant) (*miniov2.Tenant, error) {
-	updated, err := c.updatePoolStatusWithRetry(ctx, tenant, false)
-	if err == nil || !k8serrors.IsConflict(err) {
-		return updated, err
-	}
-	latest, err := c.minioClientSet.MinioV2().Tenants(tenant.Namespace).Get(ctx, tenant.Name, metav1.GetOptions{})
-	if err != nil {
-		return nil, err
-	}
-	copyHealthFields(&latest.Status, &tenant.Status)
-	return c.updatePoolStatusWithRetry(ctx, latest, false)
+	health := tenant.Status.DeepCopy()
+	return c.writeTenantStatus(ctx, tenant.DeepCopy(), false, func(status *miniov2.TenantStatus) {
+		copyHealthFields(status, health)
+	})
 }
 
 // applyDriveHealth lowers the health status from the drive counts of StorageInfo:

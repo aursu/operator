@@ -121,3 +121,128 @@ func TestWriteTenantStatusOtherError(t *testing.T) {
 		t.Errorf("%d writes, want 1", *writes)
 	}
 }
+
+// The upstream writers on writeTenantStatus (fork note 47).
+
+// After a conflict updatePoolStatus wrote the fresh read as it was and
+// reported success: a pool entry the caller added was lost, and so were the
+// other fields the caller set with it. Now the caller's status goes on the
+// fresh read, and the fields the health check wrote meanwhile stay as it left
+// them.
+func TestUpdatePoolStatusKeepsTheChangeOnAConflict(t *testing.T) {
+	ctx := context.Background()
+	c, tenant, _ := statusWriterBench(t, 1)
+	// the health check wrote meanwhile
+	stored, err := c.minioClientSet.MinioV2().Tenants("ns").Get(ctx, "t1", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored.Status.HealthStatus = miniov2.HealthStatusGreen
+	if _, err := c.minioClientSet.MinioV2().Tenants("ns").Update(ctx, stored, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	// the caller's stale copy, with a pool entry added and the fields the
+	// decommission sets with it
+	tenant.Status.Pools = append(tenant.Status.Pools, miniov2.PoolStatus{SSName: "t1-pool-0", State: miniov2.PoolCreated})
+	tenant.Status.CurrentState = StatusRestartingMinIO
+	now := metav1.Now()
+	tenant.Status.WaitingOnReady = &now
+	if _, err := c.updatePoolStatus(ctx, tenant); err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.minioClientSet.MinioV2().Tenants("ns").Get(ctx, "t1", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Status.Pools) != 1 || got.Status.Pools[0].SSName != "t1-pool-0" {
+		t.Errorf("pools %+v: the caller's pool entry is lost", got.Status.Pools)
+	}
+	if got.Status.CurrentState != StatusRestartingMinIO || got.Status.WaitingOnReady == nil {
+		t.Errorf("state %q, waiting on ready %v: the caller's other fields are lost", got.Status.CurrentState, got.Status.WaitingOnReady)
+	}
+	if got.Status.HealthStatus != miniov2.HealthStatusGreen {
+		t.Errorf("health %q: the health check's write is overwritten", got.Status.HealthStatus)
+	}
+}
+
+// Every writer: on a failed write the error and the tenant as the caller had
+// it (before, the empty Tenant the client returns with an error); two
+// conflicts in a row survived (before, one); the caller's object untouched
+// (it may come from the informer cache).
+func TestStatusWritersOnTheHelper(t *testing.T) {
+	type writer struct {
+		write   func(*Controller, *miniov2.Tenant) (*miniov2.Tenant, error)
+		written func(*miniov2.Tenant) bool
+	}
+	writers := map[string]writer{
+		"tenant": {func(c *Controller, t *miniov2.Tenant) (*miniov2.Tenant, error) {
+			return c.updateTenantStatus(context.Background(), t, "written", 4)
+		}, func(t *miniov2.Tenant) bool {
+			return t.Status.CurrentState == "written" && t.Status.AvailableReplicas == 4
+		}},
+		"pools": {func(c *Controller, t *miniov2.Tenant) (*miniov2.Tenant, error) {
+			t.Status.Pools = []miniov2.PoolStatus{{SSName: "t1-pool-0"}}
+			return c.updatePoolStatus(context.Background(), t)
+		}, func(t *miniov2.Tenant) bool {
+			return len(t.Status.Pools) == 1 && t.Status.Pools[0].SSName == "t1-pool-0"
+		}},
+		"certificates": {func(c *Controller, t *miniov2.Tenant) (*miniov2.Tenant, error) {
+			return c.updateCertificatesStatus(context.Background(), t, true)
+		}, func(t *miniov2.Tenant) bool {
+			return t.Status.Certificates.AutoCertEnabled != nil && *t.Status.Certificates.AutoCertEnabled
+		}},
+		"custom certificates": {func(c *Controller, t *miniov2.Tenant) (*miniov2.Tenant, error) {
+			return c.updateCustomCertificatesStatus(context.Background(), t, &miniov2.CustomCertificates{})
+		}, func(t *miniov2.Tenant) bool { return t.Status.Certificates.CustomCertificates != nil }},
+		"users": {func(c *Controller, t *miniov2.Tenant) (*miniov2.Tenant, error) {
+			return c.updateProvisionedUsersStatus(context.Background(), t, true)
+		}, func(t *miniov2.Tenant) bool { return t.Status.ProvisionedUsers }},
+		"buckets": {func(c *Controller, t *miniov2.Tenant) (*miniov2.Tenant, error) {
+			return c.updateProvisionedBucketStatus(context.Background(), t, true)
+		}, func(t *miniov2.Tenant) bool { return t.Status.ProvisionedBuckets }},
+		"sync version": {func(c *Controller, t *miniov2.Tenant) (*miniov2.Tenant, error) {
+			return c.updateTenantSyncVersion(context.Background(), t, "v6.0.0")
+		}, func(t *miniov2.Tenant) bool { return t.Status.SyncVersion == "v6.0.0" }},
+		"health": {func(c *Controller, t *miniov2.Tenant) (*miniov2.Tenant, error) {
+			t.Status.HealthStatus = miniov2.HealthStatusRed
+			return c.updateHealthStatus(context.Background(), t)
+		}, func(t *miniov2.Tenant) bool { return t.Status.HealthStatus == miniov2.HealthStatusRed }},
+	}
+	for name, w := range writers {
+		t.Run(name+": a failed write", func(t *testing.T) {
+			c, tenant, _ := statusWriterBench(t, 0)
+			c.minioClientSet.(*miniofake.Clientset).PrependReactor("update", "tenants", func(k8stesting.Action) (bool, runtime.Object, error) {
+				return true, nil, k8serrors.NewInternalError(errors.New("etcd timeout"))
+			})
+			got, err := w.write(c, tenant)
+			if !k8serrors.IsInternalError(err) {
+				t.Errorf("error %v, want the internal error", err)
+			}
+			if got == nil || got.Name != "t1" {
+				t.Errorf("returned %v, want the tenant as the caller had it", got)
+			}
+		})
+		t.Run(name+": two conflicts, the caller's object", func(t *testing.T) {
+			c, tenant, writes := statusWriterBench(t, 2)
+			before := tenant.DeepCopy()
+			got, err := w.write(c, tenant)
+			if err != nil || *writes != 3 {
+				t.Fatalf("two conflicts: %v after %d writes", err, *writes)
+			}
+			if got == tenant {
+				t.Error("the caller's object returned as the tenant written")
+			}
+			stored, err := c.minioClientSet.MinioV2().Tenants("ns").Get(context.Background(), "t1", metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !w.written(got) || !w.written(stored) {
+				t.Errorf("the field is not written: returned %+v, stored %+v", got.Status, stored.Status)
+			}
+			if tenant.ResourceVersion != before.ResourceVersion || tenant.Status.CurrentState != before.Status.CurrentState ||
+				tenant.Status.ProvisionedUsers != before.Status.ProvisionedUsers || tenant.Status.SyncVersion != before.Status.SyncVersion {
+				t.Error("the caller's object changed")
+			}
+		})
+	}
+}
