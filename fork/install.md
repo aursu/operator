@@ -229,10 +229,12 @@ restarts ([note 38](notes/38-pool-removal-and-quota-review-03.md)). An image cha
 for the pods that pull the image first (the MinIO image, the sidecar image, or
 both), one per node, 100m CPU and 128Mi per image it pulls (so 200m and 256Mi
 when an Operator upgrade and a new MinIO image come together), for as long as the
-pull takes (`Failed`, `RestartPrePullRefused` otherwise). The pods that pull exist only
-while the phase is `PrePulling`: when the restart is held, refused (also part way
-through the nodes) or replaced, they are deleted, so a wrong tag does not keep its
-share of the quota against the corrected image ([note 49](notes/49-prepull-sweep.md)). `status.restart` shows the target, the class,
+pull takes (`Failed`, `RestartPrePullRefused` otherwise). The pods that pull go when the restart
+is held, refused or replaced, so a wrong tag does not keep its share of the quota
+against the corrected image. Under a quota with no room for one per node, the ones
+that fit stay between the retries (`Failed`, `RestartPrePullRefused`): that is how
+the pull gets through such a quota in several rounds. They go when the Tenant
+changes or the pull is done ([note 49](notes/49-prepull-sweep.md)). `status.restart` shows the target, the class,
 the phase (`Blocked`, `PrePulling`, `Validating`, `Applying`, `Failed`, `Done`) and the pods
 updated; a pod patched in place counts once its new containers run. The tenant's
 state is `Restarting MinIO Pods` while servers restart and `Updating MinIO Pods`
@@ -249,6 +251,14 @@ quorum and costs 7–10 failed requests per pod (175–200 s for 8 pods). "All a
 `spec.podManagementPolicy: Parallel`; with `OrderedReady` the StatefulSet brings
 the pods back one at a time and the window grows with the servers the erasure
 sets need ([note 20](notes/20-pool-statefulset-recreate.md)).
+
+The same with `.9`, 2 pools × 4 servers × 2 drives, about 4 requests per second per
+watcher: an Operator upgrade (only the sidecar image changes) cost no failed
+request; a new MinIO image, patched in place, 1.4-2.7 s of failed requests (7-12
+reads of about 385, up to 8 writes of about 320); a configuration MinIO refuses,
+none, as no server restarts; a configuration change, every pod at once, 3-4 s; a
+pool added, 10 s without write quorum ([note 32](notes/32-in-place-image-patch.md),
+[54](notes/54-config-check-pod.md)).
 
 A pod that restarts for any other reason (a node reboot, an eviction, a pod moved)
 comes back from its template: the same binary and the same configuration as the

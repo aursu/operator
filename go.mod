@@ -2,7 +2,7 @@ module github.com/minio/operator
 
 go 1.26.0
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 require (
 	github.com/blang/semver/v4 v4.0.0
@@ -24,8 +24,8 @@ require (
 	github.com/rs/xid v1.6.0 // indirect
 	github.com/secure-io/sio-go v0.3.1 // indirect
 	github.com/stretchr/testify v1.11.1
-	golang.org/x/crypto v0.59.0
-	golang.org/x/net v0.63.0 // indirect
+	golang.org/x/crypto v0.60.0
+	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/oauth2 v0.36.0
 	// Added to include security fix for
 	// https://github.com/golang/go/issues/56152
