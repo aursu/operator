@@ -2,7 +2,7 @@
 
 How to install a release of this fork, `v7.1.1-aursu.<N>`, with Argo CD, what to
 expect when it replaces an upstream MinIO Operator, and how tenants behave when their
-servers restart. Written for `v7.1.1-aursu.9`. For a later release, change the tag;
+servers restart. Written for `v7.1.1-aursu.10`. For a later release, change the tag;
 the chart follows it.
 
 ## What gets installed
@@ -10,9 +10,9 @@ the chart follows it.
 | Part | Source |
 |---|---|
 | Chart | `helm/operator` in this repository, at the release tag. Charts are not published to a Helm or OCI registry yet: install from git. |
-| Operator image | `ghcr.io/aursu/minio/operator:v7.1.1-aursu.9` |
-| Sidecar image (init container and sidecar of every tenant pod) | `ghcr.io/aursu/minio/operator-sidecar:v7.1.1-aursu.9`. The Operator picks it from its own release tag ([note 11](notes/11-default-images.md)); `operator.sidecarImage` is empty by default. |
-| Default MinIO image for new tenants | `ghcr.io/aursu/minio:RELEASE.2026-12-11T23-52-10Z.aursu.14` |
+| Operator image | `ghcr.io/aursu/minio/operator:v7.1.1-aursu.10` |
+| Sidecar image (init container and sidecar of every tenant pod) | `ghcr.io/aursu/minio/operator-sidecar:v7.1.1-aursu.10`. The Operator picks it from its own release tag ([note 11](notes/11-default-images.md)); `operator.sidecarImage` is empty by default. |
+| Default MinIO image for new tenants | `ghcr.io/aursu/minio:RELEASE.2026-12-12T17-34-29Z.aursu.15` |
 | CRDs | `Tenant` and `PolicyBinding`, rendered by the chart (`operator.installCRDs: true`) |
 
 The repository and all three images are public: Argo CD needs no repository
@@ -47,7 +47,7 @@ spec:
   source:
     repoURL: https://github.com/aursu/operator
     path: helm/operator
-    targetRevision: v7.1.1-aursu.9
+    targetRevision: v7.1.1-aursu.10
     helm:
       # Must equal the release name of an existing installation; see below.
       releaseName: operator
@@ -103,7 +103,7 @@ kubectl -n minio-operator logs deployment/minio-operator | grep 'Sidecar image'
 The log line must read:
 
 ```
-Sidecar image for tenant pods: ghcr.io/aursu/minio/operator-sidecar:v7.1.1-aursu.9 (from operator release v7.1.1-aursu.9)
+Sidecar image for tenant pods: ghcr.io/aursu/minio/operator-sidecar:v7.1.1-aursu.10 (from operator release v7.1.1-aursu.10)
 ```
 
 Then, for each tenant, every pod runs the sidecar of the release:
@@ -200,6 +200,21 @@ arguments as a real start does, and starts no server. While it runs the phase is
   again every minute;
 - an image without the check (MinIO releases before `--check-config`): the
   change goes on unchecked, with a Warning event `RestartConfigurationNotChecked`.
+
+What the check catches is the image's. aursu.15 and later also refuse a parity that
+does not fit every pool, port 0 or a mismatch of `https://` endpoints and
+certificates in a multi-server layout, KES and MinIO KMS settings that cannot be
+loaded, and `--ftp` or `--sftp` options a start refuses; aursu.14 calls these valid
+([aursu.15 release
+notes](https://github.com/aursu/minio/blob/master/fork/releases/aursu.15.md)). A
+refused KMS setting names every KMS variable that is set, with no subsystem, for
+example `MINIO_KMS_KES_CERT_FILE, MINIO_KMS_KES_ENDPOINT, … (fatal)`. A KES server
+that cannot be reached is not refused.
+
+The check pod mounts what the pod template mounts (the configuration, Secrets,
+certificates, the KES client certificate), but its drives are empty directories:
+the check reads only their paths. A key or certificate kept on a drive is missing
+there, and a valid configuration is refused.
 
 The check pod carries no tenant label, so no Service, health check or disruption
 budget counts it; it asks for 100m CPU and 256Mi of memory, and it is deleted when

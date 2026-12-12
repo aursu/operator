@@ -1,7 +1,7 @@
 # Upgrading a cluster from the upstream Operator
 
 How to replace a running upstream MinIO Operator (`v6.0.x`, `v7.0.x`, `v7.1.x`)
-with this fork's `v7.1.1-aursu.9` on a cluster that already has tenants, and how to
+with this fork's `v7.1.1-aursu.10` on a cluster that already has tenants, and how to
 move the tenants to the fork's MinIO image in the same step. Upgrading from an
 earlier release of this fork is at the end. A new installation, the Argo CD
 Application, and how a tenant behaves when its servers restart are in
@@ -36,7 +36,11 @@ server, and a new MinIO image restarts only the `minio` containers. Before an im
 or configuration change restarts the servers, the new MinIO binary checks the new
 configuration ([note 54](notes/54-config-check-pod.md)). Its default MinIO image is
 `RELEASE.2026-12-11T23-52-10Z.aursu.14`, a security release: read "MinIO aursu.14"
-at the end before a tenant moves to it. Upgrading from `.7` or `.8` is at the end.
+at the end before a tenant moves to it.
+`v7.1.1-aursu.10` is the code of `.9` with a new default MinIO image,
+`RELEASE.2026-12-12T17-34-29Z.aursu.15`, a security release whose configuration
+check refuses more configurations that a start refuses: read "MinIO aursu.15" at
+the end. Upgrading from `.7`, `.8` or `.9` is at the end.
 
 ## What changes for a tenant
 
@@ -272,7 +276,7 @@ For each tenant, in Git with Argo CD:
   edit as the image: the Operator first updates the StatefulSets' pod template, then
   re-creates them with the new policy on its next sync, before step 2.4;
 - set `spec.image` to the fork's MinIO, e.g.
-  `ghcr.io/aursu/minio:RELEASE.2026-12-11T23-52-10Z.aursu.14`, and `spec.kes.image`
+  `ghcr.io/aursu/minio:RELEASE.2026-12-12T17-34-29Z.aursu.15`, and `spec.kes.image`
   to `quay.io/minio/kes:2025-03-12T09-35-18Z` if the tenant has KES.
 
 The running servers do not see any of it: they keep the environment and the
@@ -284,7 +288,7 @@ binary they started with.
 repository:
 
 ```sh
-git clone --depth 1 --branch v7.1.1-aursu.9 https://github.com/aursu/operator
+git clone --depth 1 --branch v7.1.1-aursu.10 https://github.com/aursu/operator
 helm upgrade <release> operator/helm/operator -n minio-operator -f <your values>
 ```
 
@@ -295,13 +299,13 @@ restores the replica count and updates the CRDs (the chart renders them).
 **Argo CD** with the Helm chart: point the Application at this repository
 ([install.md](install.md), "The Application"): `repoURL:
 https://github.com/aursu/operator`, `path: helm/operator`, `targetRevision:
-v7.1.1-aursu.9`, `helm.releaseName` the existing release, then turn automated sync
+v7.1.1-aursu.10`, `helm.releaseName` the existing release, then turn automated sync
 back on (or sync).
 
 **Kustomize:**
 
 ```sh
-kubectl apply --server-side -k 'github.com/aursu/operator/resources?ref=v7.1.1-aursu.9'
+kubectl apply --server-side -k 'github.com/aursu/operator/resources?ref=v7.1.1-aursu.10'
 ```
 
 The fork's `resources/` keeps upstream's names (namespace `minio-operator`,
@@ -369,7 +373,7 @@ kubectl -n minio-operator logs deployment/minio-operator | grep 'Sidecar image'
 kubectl -n minio-operator logs deployment/minio-operator | grep -c 'event bookmark expired'
 ```
 
-The first line names `ghcr.io/aursu/minio/operator-sidecar:v7.1.1-aursu.9`; the
+The first line names `ghcr.io/aursu/minio/operator-sidecar:v7.1.1-aursu.10`; the
 count is 0 ([note 13](notes/13-pod-informer-watchlist.md): a non-zero count means
 the Operator gets no pod events).
 
@@ -539,6 +543,19 @@ From `.8` to `.9` ([notes 32](notes/32-in-place-image-patch.md),
   GitOps repository), add `watch` to the `apps` `controllerrevisions` rule before
   the upgrade.
 
+From `.9` to `.10` ([note 56](notes/56-default-minio-aursu15.md)): the Operator's
+code is that of `.9`; the CRDs and the ClusterRole do not change.
+
+- the sidecar image moves to the `.10` tag, patched into the running pods one pod
+  at a time as from `.8` to `.9`: no MinIO server restarts;
+- a tenant without `spec.image` moves to `.10`'s default MinIO image, aursu.15:
+  pulled first, checked, then patched into every pod at once, only the `minio`
+  containers restarting. Set `spec.image` first if it should not, and read "MinIO
+  aursu.15" below first.
+
+From `.8` or earlier straight to `.10`: what the steps above say up to `.9`, with
+aursu.15 as the default MinIO image where they say aursu.14.
+
 ## MinIO aursu.14
 
 `.9`'s default MinIO image, `RELEASE.2026-12-11T23-52-10Z.aursu.14`, is a security
@@ -598,3 +615,33 @@ tenant's configuration, and so this Operator:
   who manage other users' keys need `admin:AttachUserOrGroupPolicy` as well ([whose
   access keys a caller may
   manage](https://github.com/aursu/minio/blob/master/docs/multi-user/admin/README.md#service-account-management-permissions)).
+
+## MinIO aursu.15
+
+`.10`'s default MinIO image, `RELEASE.2026-12-12T17-34-29Z.aursu.15`, is aursu.14
+with more security fixes: policy wildcards matched in bounded time (a bucket policy
+with many `*` cost seconds of CPU per anonymous request), and no credentials or
+configuration values in `mc admin trace`, the server info of `mc admin info`,
+`mc batch describe` or the index of an encrypted zip archive ([release
+notes](https://github.com/aursu/minio/blob/master/fork/releases/aursu.15.md)).
+Every tenant should run it. A tenant that moves to it from aursu.13 or earlier
+needs everything "MinIO aursu.14" above says.
+
+What concerns the tenant's configuration, and so this Operator:
+
+- **The configuration check refuses more.** aursu.15's `--check-config` also
+  refuses four kinds of configuration that aursu.14 called valid and a start
+  refuses: a parity that does not fit every pool, port 0 or a mismatch of
+  `https://` endpoints and certificates in a multi-server layout, KES and MinIO
+  KMS settings that cannot be loaded, and `--ftp` or `--sftp` options a start
+  refuses. With aursu.15 such a change restarts nothing (`Failed`,
+  `RestartConfigurationInvalid`); with aursu.14 it was applied, and the servers
+  did not start ([install.md](install.md), "The configuration check").
+- **The check reads files.** It reads the files a start reads: the SFTP host key,
+  the FTP certificate and key, the KES client certificate, key and CA. The check
+  pod mounts what the pool's pod template mounts, except the drives, which are
+  empty directories in it. A key or certificate kept on a drive is missing there,
+  and a valid configuration is refused: keep it in a Secret, as `spec.kes`,
+  `spec.features.enableSFTP` and the tenant's certificates do.
+- **Rolling back to aursu.14** needs no step: aursu.15 changes no configuration,
+  IAM or on-disk format.

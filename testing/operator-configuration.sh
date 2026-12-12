@@ -248,6 +248,54 @@ function main() {
   after=$(pods_uids)
   [[ $before == "$after" ]] || die "pods were replaced going back from the refused configuration"
 
+  # aursu.14's check called this valid, and the servers did not start
+  # (minio#211): KES settings whose client certificate does not exist. The
+  # check loads the certificate before it would reach the endpoint, so the
+  # endpoint needs no server.
+  echo "* KMS settings MinIO cannot load restart nothing (aursu.15, minio#211)"
+  before=$(pods_uids)
+  try kubectl -n "$namespace" patch tenant "$tenant" --type=json -p "$(
+    kubectl -n "$namespace" get tenant "$tenant" -o json |
+      jq -c '[{op: "add", path: "/spec/env", value: ((.spec.env // []) + [
+        {name: "MINIO_KMS_KES_ENDPOINT", value: "https://kes.example.invalid:7373"},
+        {name: "MINIO_KMS_KES_KEY_NAME", value: "minio-key"},
+        {name: "MINIO_KMS_KES_CERT_FILE", value: "/tmp/kes/client.crt"},
+        {name: "MINIO_KMS_KES_KEY_FILE", value: "/tmp/kes/client.key"}])}]'
+  )"
+  for i in $(seq 1 150); do
+    status=$(tenant_status restart)
+    if [[ $(jq -r .phase <<<"$status") == Failed && $(jq -r .message <<<"$status") == *MINIO_KMS_KES_CERT_FILE* ]]; then
+      echo "restart: $status"
+      break
+    fi
+    if [[ $i -eq 150 ]]; then
+      configuration_events
+      die "the KMS settings MinIO cannot load did not end in Failed: $status"
+    fi
+    sleep 2
+  done
+  [[ $(jq -r .message <<<"$status") != */tmp/kes/* ]] || die "the status carries a value: $status"
+  after=$(pods_uids)
+  if [[ $before != "$after" ]]; then
+    diff <(echo "$before") <(echo "$after") || true
+    die "pods were replaced for KMS settings MinIO cannot load"
+  fi
+  try kubectl -n "$namespace" patch tenant "$tenant" --type=json -p "$(
+    kubectl -n "$namespace" get tenant "$tenant" -o json |
+      jq -c '[{op: "replace", path: "/spec/env", value: [.spec.env[] | select(.name | startswith("MINIO_KMS_KES_") | not)]}]'
+  )"
+  for i in $(seq 1 150); do
+    if [[ $(tenant_status restart | jq -r .phase) == Done && $(applied) == "$pending" ]]; then
+      break
+    fi
+    if [[ $i -eq 150 ]]; then
+      die "back from the KMS settings: $(tenant_status restart) $(tenant_status configuration)"
+    fi
+    sleep 2
+  done
+  after=$(pods_uids)
+  [[ $before == "$after" ]] || die "pods were replaced going back from the KMS settings"
+
   echo "* The configuration Secret deleted: the applied configuration is held, and reported"
   before=$(pods_uids)
   saved=$(mktemp)
