@@ -100,3 +100,4 @@ A release `v7.1.1-aursu.<N>` is a pull request, then a tag; the tag starts
 | 53 | [the dry-run cache drops entries past the ttl](notes/53-dryrun-cache-ttl.md) |
 | 54 | [the new MinIO binary checks the new configuration before every server restarts](notes/54-config-check-pod.md) |
 | 55 | [Go 1.27.5 and x/net 0.64.0](notes/55-go-1.27.5.md) |
+| 56 | [default MinIO image aursu.15, and the check after minio#211](notes/56-default-minio-aursu15.md) |
