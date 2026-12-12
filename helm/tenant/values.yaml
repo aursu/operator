@@ -16,7 +16,7 @@ tenant:
   #
   #    image:
   #       repository: ghcr.io/aursu/minio
-  #       tag: RELEASE.2026-12-11T23-52-10Z.aursu.14
+  #       tag: RELEASE.2026-12-12T17-34-29Z.aursu.15
   #       pullPolicy: IfNotPresent
   #
   # The chart also supports specifying an image based on digest value:
@@ -31,7 +31,7 @@ tenant:
   #
   image:
     repository: ghcr.io/aursu/minio
-    tag: RELEASE.2026-12-11T23-52-10Z.aursu.14
+    tag: RELEASE.2026-12-12T17-34-29Z.aursu.15
     pullPolicy: IfNotPresent
   ###
   #

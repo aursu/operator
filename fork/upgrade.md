@@ -272,7 +272,7 @@ For each tenant, in Git with Argo CD:
   edit as the image: the Operator first updates the StatefulSets' pod template, then
   re-creates them with the new policy on its next sync, before step 2.4;
 - set `spec.image` to the fork's MinIO, e.g.
-  `ghcr.io/aursu/minio:RELEASE.2026-12-11T23-52-10Z.aursu.14`, and `spec.kes.image`
+  `ghcr.io/aursu/minio:RELEASE.2026-12-12T17-34-29Z.aursu.15`, and `spec.kes.image`
   to `quay.io/minio/kes:2025-03-12T09-35-18Z` if the tenant has KES.
 
 The running servers do not see any of it: they keep the environment and the
