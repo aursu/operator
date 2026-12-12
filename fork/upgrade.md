@@ -1,7 +1,7 @@
 # Upgrading a cluster from the upstream Operator
 
 How to replace a running upstream MinIO Operator (`v6.0.x`, `v7.0.x`, `v7.1.x`)
-with this fork's `v7.1.1-aursu.8` on a cluster that already has tenants, and how to
+with this fork's `v7.1.1-aursu.9` on a cluster that already has tenants, and how to
 move the tenants to the fork's MinIO image in the same step. Upgrading from an
 earlier release of this fork is at the end. A new installation, the Argo CD
 Application, and how a tenant behaves when its servers restart are in
@@ -28,8 +28,15 @@ their configuration into a Secret of its own, applying a change in a referenced
 Secret only on confirmation ([notes 25](notes/25-operator-restarts-by-class.md),
 [27](notes/27-rendered-configuration-applied.md),
 [28](notes/28-restarts-review-fixes.md)–[30](notes/30-review-02-fixes.md)). Its
-default MinIO image is `RELEASE.2026-12-09T01-05-51Z.aursu.11`. Upgrading from
-`.7` is at the end.
+default MinIO image is `RELEASE.2026-12-09T01-05-51Z.aursu.11`.
+`v7.1.1-aursu.9` patches new images into the running pods instead of re-creating
+them ([notes 31](notes/31-in-place-patch-building-blocks.md),
+[32](notes/32-in-place-image-patch.md)): an Operator upgrade restarts no MinIO
+server, and a new MinIO image restarts only the `minio` containers. Before an image
+or configuration change restarts the servers, the new MinIO binary checks the new
+configuration ([note 54](notes/54-config-check-pod.md)). Its default MinIO image is
+`RELEASE.2026-12-11T23-52-10Z.aursu.14`, a security release: read "MinIO aursu.14"
+at the end before a tenant moves to it. Upgrading from `.7` or `.8` is at the end.
 
 ## What changes for a tenant
 
@@ -265,7 +272,7 @@ For each tenant, in Git with Argo CD:
   edit as the image: the Operator first updates the StatefulSets' pod template, then
   re-creates them with the new policy on its next sync, before step 2.4;
 - set `spec.image` to the fork's MinIO, e.g.
-  `ghcr.io/aursu/minio:RELEASE.2026-12-09T01-05-51Z.aursu.11`, and `spec.kes.image`
+  `ghcr.io/aursu/minio:RELEASE.2026-12-11T23-52-10Z.aursu.14`, and `spec.kes.image`
   to `quay.io/minio/kes:2025-03-12T09-35-18Z` if the tenant has KES.
 
 The running servers do not see any of it: they keep the environment and the
@@ -277,7 +284,7 @@ binary they started with.
 repository:
 
 ```sh
-git clone --depth 1 --branch v7.1.1-aursu.8 https://github.com/aursu/operator
+git clone --depth 1 --branch v7.1.1-aursu.9 https://github.com/aursu/operator
 helm upgrade <release> operator/helm/operator -n minio-operator -f <your values>
 ```
 
@@ -288,13 +295,13 @@ restores the replica count and updates the CRDs (the chart renders them).
 **Argo CD** with the Helm chart: point the Application at this repository
 ([install.md](install.md), "The Application"): `repoURL:
 https://github.com/aursu/operator`, `path: helm/operator`, `targetRevision:
-v7.1.1-aursu.8`, `helm.releaseName` the existing release, then turn automated sync
+v7.1.1-aursu.9`, `helm.releaseName` the existing release, then turn automated sync
 back on (or sync).
 
 **Kustomize:**
 
 ```sh
-kubectl apply --server-side -k 'github.com/aursu/operator/resources?ref=v7.1.1-aursu.8'
+kubectl apply --server-side -k 'github.com/aursu/operator/resources?ref=v7.1.1-aursu.9'
 ```
 
 The fork's `resources/` keeps upstream's names (namespace `minio-operator`,
@@ -362,7 +369,7 @@ kubectl -n minio-operator logs deployment/minio-operator | grep 'Sidecar image'
 kubectl -n minio-operator logs deployment/minio-operator | grep -c 'event bookmark expired'
 ```
 
-The first line names `ghcr.io/aursu/minio/operator-sidecar:v7.1.1-aursu.8`; the
+The first line names `ghcr.io/aursu/minio/operator-sidecar:v7.1.1-aursu.9`; the
 count is 0 ([note 13](notes/13-pod-informer-watchlist.md): a non-zero count means
 the Operator gets no pod events).
 
@@ -490,7 +497,16 @@ From `.8` to `.9` ([notes 32](notes/32-in-place-image-patch.md),
 - the sidecar image moves to the `.9` tag. `.9` patches it into the running pods
   itself, one pod at a time: **no MinIO server restarts**. Each pod is out of the
   Service while its sidecar restarts (its readiness is the sidecar's). The init
-  container's image is patched too and does not run again;
+  container's image is patched too and does not run again.
+  On the test cluster (kind, 2 pools × 4 servers × 2 drives, under load) the
+  8 sidecars were patched 2 s apart, MinIO was not restarted, and no request
+  failed ([note 32](notes/32-in-place-image-patch.md));
+- a tenant without `spec.image` moves to `.9`'s default MinIO image, aursu.14:
+  pulled first, checked (below), then patched into every pod at once, only the
+  `minio` containers restarting (1.4–2.7 s of failed requests on the test
+  cluster). Set `spec.image` first if it should not, and read "MinIO aursu.14"
+  below first: a tenant that signs in through OpenID may need a setting in the
+  same step;
 - the new sidecar image is pulled first on every node with a pod of the tenant
   (one short-lived pod per node, as for a MinIO image);
 - a later change of `spec.image` patches the `minio` container of every pod at
@@ -522,3 +538,63 @@ From `.8` to `.9` ([notes 32](notes/32-in-place-image-patch.md),
   is managed apart from them (a ClusterRole of your own, rendered once into a
   GitOps repository), add `watch` to the `apps` `controllerrevisions` rule before
   the upgrade.
+
+## MinIO aursu.14
+
+`.9`'s default MinIO image, `RELEASE.2026-12-11T23-52-10Z.aursu.14`, is a security
+release. It closes holes that are open in upstream MinIO and in aursu.13 and
+earlier: request values that policy conditions compare, copies out of
+`.minio.sys`, unauthenticated site replication test endpoints, S3, OpenID and
+access key permission checks, and six vulnerabilities of the Go standard library
+([release notes](https://github.com/aursu/minio/blob/master/fork/releases/aursu.14.md)).
+Every tenant should run it. A tenant without `spec.image` moves to it with the
+Operator upgrade; a tenant with `spec.image` moves only when you set it, on `.8`
+as well.
+
+Several requests that aursu.13 allowed are refused now, on purpose. What the
+clients see is in the release notes, "Changes you may notice". What concerns the
+tenant's configuration, and so this Operator:
+
+- **OpenID behind another host name.** aursu.14 checks a token's `iss` against the
+  provider's issuer. Where they differ (Keycloak reached through an internal
+  Service name while users sign in through the public host; Entra ID v1.0 tokens
+  with a v2.0 document), sign-ins through that provider are refused with 400 until
+  `MINIO_IDENTITY_OPENID_ISSUER` (`MINIO_IDENTITY_OPENID_ISSUER_<NAME>` for a named
+  provider) lists the issuer the tokens carry ([Token
+  issuer](https://github.com/aursu/minio/blob/master/docs/sts/web-identity.md#token-issuer-issuer)).
+  Set it in the same edit as the image, in `spec.env` or the configuration Secret:
+  `.9` checks both with the new binary before any server restarts. For a tenant
+  without `spec.image`, that means: set `spec.image` to the image it runs before
+  the Operator upgrade, then, on `.9`, change the image and add the variable in one
+  edit. Do not add the variable while the tenant runs aursu.13 or earlier: those
+  releases do not know it and ignore the tenant's whole OpenID configuration, so
+  OpenID sign-ins stop. With aursu.13, `.9` refuses such a change
+  (`RestartConfigurationInvalid`); an older image has no check, and `.8` has none
+  either: the change is applied.
+- **Rolling back to aursu.13 or earlier.** Remove the variable in the same edit
+  as the image. Left in place, it stops a rollback to aursu.13: `.9` restarts
+  nothing, the check of the old binary reports `identity_openid: … (ignored)`. A
+  rollback to an older image is not checked and stops OpenID sign-ins. An
+  `issuer` set with `mc admin config set` is stored on the drives, which the
+  check does not read ([note 54](notes/54-config-check-pod.md)): clear it with `issuer=` on every
+  provider while aursu.14 still runs, or after the rollback every OpenID sign-in is
+  answered with `503 STSIAMNotInitialized`. Under this Operator, prefer the
+  variable.
+- **Keycloak purge.** With `vendor=keycloak`, check
+  `MINIO_IDENTITY_OPENID_KEYCLOAK_ADMIN_URL` (`/admin/` from Keycloak 17 on, not
+  `/auth/admin/`) and `MINIO_IDENTITY_OPENID_KEYCLOAK_REALM`. Before aursu.14 a wrong
+  one made every hourly purge remove the access keys of every OpenID user, without
+  a log line; now it logs an error and removes nobody.
+- **Site replication: every site in one window.** Tenants without `spec.image`
+  move with their cluster's Operator upgrade, so upgrade the Operators of all
+  sites in one window, or set `spec.image` and move the tenants of all sites
+  together. While the sites run different releases, an access key update without a
+  policy still removes the key's session policy on the older sites; avoid it, and
+  check the keys with a session policy on every site afterwards (`mc admin
+  accesskey info`).
+- **Access keys.** A key whose session policy an earlier release removed (an
+  edit, disable or enable without `--policy`) keeps its user's full rights:
+  aursu.14 restores nothing. Check restricted keys that were changed before. Users
+  who manage other users' keys need `admin:AttachUserOrGroupPolicy` as well ([whose
+  access keys a caller may
+  manage](https://github.com/aursu/minio/blob/master/docs/multi-user/admin/README.md#service-account-management-permissions)).

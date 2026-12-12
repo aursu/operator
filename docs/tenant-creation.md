@@ -47,7 +47,7 @@ metadata:
   name: myminio
   namespace: minio-tenant
 spec:
-  image: ghcr.io/aursu/minio:RELEASE.2026-12-09T01-05-51Z.aursu.11
+  image: ghcr.io/aursu/minio:RELEASE.2026-12-11T23-52-10Z.aursu.14
 ```
 
 This will create a tenant with the name `myminio` in the namespace `minio-tenant` with the MinIO version specified in
