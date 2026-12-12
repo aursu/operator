@@ -49,7 +49,7 @@ replaced.
 ## What changed
 
 One rule, in one place. **Pre-pull pods exist only while `status.restart` says
-`PrePulling`.** `setRestartStatus` deletes the tenant's pre-pull pods *before* a
+`PrePulling`** (with one exception found later, see "Corrected" at the end). `setRestartStatus` deletes the tenant's pre-pull pods *before* a
 write that:
 - enters any phase other than `PrePulling`, and
 - changes the phase, or the target, or writes the first restart status.
@@ -132,3 +132,23 @@ A first write of `PrePulling` that fails, followed at once by the opt-out
 (`v1.min.io/restarts: statefulset`), leaves the pods until the tenant is deleted.
 `clearRestartStatus` returns early when there is no restart status. That takes
 three coincidences, so it is not handled here.
+
+## Corrected (review 10, 2026-12-10)
+
+The rule holds for every change of phase or target, but not between two retries
+of the same target that stays `Failed`. Under a quota with no room for one
+pre-pull pod per node, the first refused round is swept, because the status
+enters `Failed`. The next retry creates the pods that fit again. The status stays
+`Failed`, so nothing deletes them, and they stay until the next retry or until the
+Tenant changes.
+
+That is what lets a valid image get through such a quota in rounds:
+- the pods that fit pull and end, and their quota is free again;
+- the next retry creates the rest.
+
+Sweeping on every `Failed` would loop for ever. With a wrong tag the pods that stay
+hold no more quota than the same tag holds in `PrePulling`, and they go with the
+user's fix. So the code stays as it is, and `install.md` now says how it behaves.
+The case under "Left open" is in the backlog, together with another one of the
+same kind (the first write of `PrePulling` failing, then the Tenant going back at
+once).

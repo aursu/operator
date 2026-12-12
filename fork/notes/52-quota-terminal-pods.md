@@ -39,7 +39,7 @@ before #50 there was no count at all, and the hole was wider.
 `replacesPodsWithin` skips pods in the phase `Failed` or `Succeeded` before it
 counts. A pool with such a pod is short of a replica, and the quota refusal stands.
 This errs toward refusing: the worst case is a restart reported `Failed`
-(`RestartValidationFailed`) a few seconds too early, which the next target retries.
+(`RestartValidationFailed`) a few seconds too early, which is tried again every minute.
 
 ## Tests
 
