@@ -201,6 +201,21 @@ arguments as a real start does, and starts no server. While it runs the phase is
 - an image without the check (MinIO releases before `--check-config`): the
   change goes on unchecked, with a Warning event `RestartConfigurationNotChecked`.
 
+What the check catches is the image's. aursu.15 and later also refuse a parity that
+does not fit every pool, port 0 or a mismatch of `https://` endpoints and
+certificates in a multi-server layout, KES and MinIO KMS settings that cannot be
+loaded, and `--ftp` or `--sftp` options a start refuses; aursu.14 calls these valid
+([aursu.15 release
+notes](https://github.com/aursu/minio/blob/master/fork/releases/aursu.15.md)). A
+refused KMS setting names every KMS variable that is set, with no subsystem, for
+example `MINIO_KMS_KES_CERT_FILE, MINIO_KMS_KES_ENDPOINT, … (fatal)`. A KES server
+that cannot be reached is not refused.
+
+The check pod mounts what the pod template mounts (the configuration, Secrets,
+certificates, the KES client certificate), but its drives are empty directories:
+the check reads only their paths. A key or certificate kept on a drive is missing
+there, and a valid configuration is refused.
+
 The check pod carries no tenant label, so no Service, health check or disruption
 budget counts it; it asks for 100m CPU and 256Mi of memory, and it is deleted when
 the phase moves on.
