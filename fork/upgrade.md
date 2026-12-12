@@ -1,7 +1,7 @@
 # Upgrading a cluster from the upstream Operator
 
 How to replace a running upstream MinIO Operator (`v6.0.x`, `v7.0.x`, `v7.1.x`)
-with this fork's `v7.1.1-aursu.8` on a cluster that already has tenants, and how to
+with this fork's `v7.1.1-aursu.9` on a cluster that already has tenants, and how to
 move the tenants to the fork's MinIO image in the same step. Upgrading from an
 earlier release of this fork is at the end. A new installation, the Argo CD
 Application, and how a tenant behaves when its servers restart are in
@@ -28,8 +28,14 @@ their configuration into a Secret of its own, applying a change in a referenced
 Secret only on confirmation ([notes 25](notes/25-operator-restarts-by-class.md),
 [27](notes/27-rendered-configuration-applied.md),
 [28](notes/28-restarts-review-fixes.md)–[30](notes/30-review-02-fixes.md)). Its
-default MinIO image is `RELEASE.2026-12-09T01-05-51Z.aursu.11`. Upgrading from
-`.7` is at the end.
+default MinIO image is `RELEASE.2026-12-09T01-05-51Z.aursu.11`.
+`v7.1.1-aursu.9` patches new images into the running pods instead of re-creating
+them ([notes 31](notes/31-in-place-patch-building-blocks.md),
+[32](notes/32-in-place-image-patch.md)): an Operator upgrade restarts no MinIO
+server, and a new MinIO image restarts only the `minio` containers. Before an image
+or configuration change restarts the servers, the new MinIO binary checks the new
+configuration ([note 54](notes/54-config-check-pod.md)). Its default MinIO image is
+`RELEASE.2026-12-11T23-52-10Z.aursu.14`. Upgrading from `.7` or `.8` is at the end.
 
 ## What changes for a tenant
 
@@ -277,7 +283,7 @@ binary they started with.
 repository:
 
 ```sh
-git clone --depth 1 --branch v7.1.1-aursu.8 https://github.com/aursu/operator
+git clone --depth 1 --branch v7.1.1-aursu.9 https://github.com/aursu/operator
 helm upgrade <release> operator/helm/operator -n minio-operator -f <your values>
 ```
 
@@ -288,13 +294,13 @@ restores the replica count and updates the CRDs (the chart renders them).
 **Argo CD** with the Helm chart: point the Application at this repository
 ([install.md](install.md), "The Application"): `repoURL:
 https://github.com/aursu/operator`, `path: helm/operator`, `targetRevision:
-v7.1.1-aursu.8`, `helm.releaseName` the existing release, then turn automated sync
+v7.1.1-aursu.9`, `helm.releaseName` the existing release, then turn automated sync
 back on (or sync).
 
 **Kustomize:**
 
 ```sh
-kubectl apply --server-side -k 'github.com/aursu/operator/resources?ref=v7.1.1-aursu.8'
+kubectl apply --server-side -k 'github.com/aursu/operator/resources?ref=v7.1.1-aursu.9'
 ```
 
 The fork's `resources/` keeps upstream's names (namespace `minio-operator`,
@@ -362,7 +368,7 @@ kubectl -n minio-operator logs deployment/minio-operator | grep 'Sidecar image'
 kubectl -n minio-operator logs deployment/minio-operator | grep -c 'event bookmark expired'
 ```
 
-The first line names `ghcr.io/aursu/minio/operator-sidecar:v7.1.1-aursu.8`; the
+The first line names `ghcr.io/aursu/minio/operator-sidecar:v7.1.1-aursu.9`; the
 count is 0 ([note 13](notes/13-pod-informer-watchlist.md): a non-zero count means
 the Operator gets no pod events).
 
@@ -490,7 +496,14 @@ From `.8` to `.9` ([notes 32](notes/32-in-place-image-patch.md),
 - the sidecar image moves to the `.9` tag. `.9` patches it into the running pods
   itself, one pod at a time: **no MinIO server restarts**. Each pod is out of the
   Service while its sidecar restarts (its readiness is the sidecar's). The init
-  container's image is patched too and does not run again;
+  container's image is patched too and does not run again.
+  On the test cluster (kind, 2 pools × 4 servers × 2 drives, under load) the
+  8 sidecars were patched 2 s apart, MinIO was not restarted, and no request
+  failed ([note 32](notes/32-in-place-image-patch.md));
+- a tenant without `spec.image` moves to `.9`'s default MinIO image, aursu.14:
+  pulled first, checked (below), then patched into every pod at once, only the
+  `minio` containers restarting (1.4–2.7 s of failed requests on the test
+  cluster). Set `spec.image` first if it should not;
 - the new sidecar image is pulled first on every node with a pod of the tenant
   (one short-lived pod per node, as for a MinIO image);
 - a later change of `spec.image` patches the `minio` container of every pod at
