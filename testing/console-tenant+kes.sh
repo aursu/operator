@@ -123,6 +123,40 @@ function test_kes_tenant() {
 
   done
   try mc admin kms key status kestest --insecure
+
+  check_kes_configuration_change tenant-kms-encrypted myminio
+}
+
+# usage: check_kes_configuration_change <namespace> <tenant>
+# From aursu.15 the configuration check reads the KES client certificate,
+# key and CA (minio#211). The check pod mounts what the pod template mounts,
+# so a valid change of a tenant with KES must pass it and be applied.
+function check_kes_configuration_change() {
+  local namespace=$1 tenant=$2 old_target status phase
+  echo "* A configuration change of a tenant with KES passes the check (aursu.15)"
+  old_target=$(kubectl -n "$namespace" get tenants.minio.min.io "$tenant" -o json | jq -r '.status.restart.target // ""')
+  try kubectl -n "$namespace" patch tenants.minio.min.io "$tenant" --type=json -p "$(
+    kubectl -n "$namespace" get tenants.minio.min.io "$tenant" -o json |
+      jq -c '[{op: "add", path: "/spec/env", value: ((.spec.env // []) + [{name: "MINIO_API_REQUESTS_MAX", value: "1000"}])}]'
+  )"
+  for i in $(seq 1 150); do
+    status=$(kubectl -n "$namespace" get tenants.minio.min.io "$tenant" -o json | jq -c '.status.restart // {}')
+    phase=$(jq -r .phase <<<"$status")
+    if [[ $phase == Done && $(jq -r .target <<<"$status") != "$old_target" ]]; then
+      echo "restart: $status"
+      break
+    fi
+    if [[ $phase == Failed || $i -eq 150 ]]; then
+      kubectl -n "$namespace" get events --sort-by=.lastTimestamp \
+        -o custom-columns=T:.lastTimestamp,R:.reason,M:.message --no-headers | grep -E 'Configuration|Restart' | tail -n 20
+      die "the change of a tenant with KES was not applied: $status"
+    fi
+    sleep 2
+  done
+  if kubectl -n "$namespace" get events --field-selector reason=RestartConfigurationNotChecked -o name | grep -q .; then
+    die "the configuration was not checked: the image has no --check-config"
+  fi
+  check_tenant_status "$namespace" "$tenant"
 }
 
 function main() {
