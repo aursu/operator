@@ -25,6 +25,8 @@
 #   - the confirmation by the pending hash applies the new password;
 #   - the configuration Secret deleted: the applied configuration is held and
 #     the status says what is missing, until the Secret is back;
+#   - a configuration MinIO refuses (checked by the new binary, note 54)
+#     restarts nothing and ends in Failed; going back restarts nothing either;
 #   - rendered Secrets nothing uses any more are deleted.
 # This script requires: kubectl, kind, jq.
 
@@ -120,7 +122,7 @@ function pods_mount() {
 }
 
 function main() {
-  local first second pending before after body saved i
+  local first second pending before after body saved i status
 
   destroy_kind
   setup_kind
@@ -203,6 +205,48 @@ function main() {
   fi
   pods_mount "${tenant}-config-${pending}" || die "not every pod mounts ${tenant}-config-${pending}"
   check_tenant_status "$namespace" "$tenant"
+
+  echo "* A configuration MinIO refuses restarts nothing (fork note 54)"
+  before=$(pods_uids)
+  try kubectl -n "$namespace" patch tenant "$tenant" --type=json -p "$(
+    kubectl -n "$namespace" get tenant "$tenant" -o json |
+      jq -c '[{op: "add", path: "/spec/env", value: ((.spec.env // []) + [{name: "MINIO_API_REQUESTS_MAX", value: "notanumber"}])}]'
+  )"
+  for i in $(seq 1 150); do
+    status=$(tenant_status restart)
+    if [[ $(jq -r .phase <<<"$status") == Failed && $(jq -r .message <<<"$status") == *MINIO_API_REQUESTS_MAX* ]]; then
+      echo "restart: $status"
+      break
+    fi
+    if [[ $i -eq 150 ]]; then
+      configuration_events
+      die "the refused configuration did not end in Failed: $status"
+    fi
+    sleep 2
+  done
+  [[ $(jq -r .message <<<"$status") != *notanumber* ]] || die "the status carries the value: $status"
+  kubectl -n "$namespace" get events --field-selector reason=RestartConfigurationInvalid -o name | grep -q . ||
+    die "no RestartConfigurationInvalid event"
+  after=$(pods_uids)
+  if [[ $before != "$after" ]]; then
+    diff <(echo "$before") <(echo "$after") || true
+    die "pods were replaced for a configuration MinIO refuses"
+  fi
+  try kubectl -n "$namespace" patch tenant "$tenant" --type=json -p "$(
+    kubectl -n "$namespace" get tenant "$tenant" -o json |
+      jq -c '[{op: "replace", path: "/spec/env", value: [.spec.env[] | select(.name != "MINIO_API_REQUESTS_MAX")]}]'
+  )"
+  for i in $(seq 1 150); do
+    if [[ $(tenant_status restart | jq -r .phase) == Done && $(applied) == "$pending" ]]; then
+      break
+    fi
+    if [[ $i -eq 150 ]]; then
+      die "back from the refused configuration: $(tenant_status restart) $(tenant_status configuration)"
+    fi
+    sleep 2
+  done
+  after=$(pods_uids)
+  [[ $before == "$after" ]] || die "pods were replaced going back from the refused configuration"
 
   echo "* The configuration Secret deleted: the applied configuration is held, and reported"
   before=$(pods_uids)
