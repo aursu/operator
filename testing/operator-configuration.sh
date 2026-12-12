@@ -33,10 +33,6 @@
 SCRIPT_DIR=$(dirname "$0")
 export SCRIPT_DIR
 
-# The refusal needs a MinIO with --check-config (aursu.13 and later); the
-# other Kind tests keep common.sh's image.
-TEST_MINIO_TAG="${TEST_MINIO_TAG:-RELEASE.2026-12-11T23-52-10Z.aursu.14}"
-
 source "${SCRIPT_DIR}/common.sh"
 
 namespace="tenant-lite"
