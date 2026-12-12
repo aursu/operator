@@ -615,3 +615,33 @@ tenant's configuration, and so this Operator:
   who manage other users' keys need `admin:AttachUserOrGroupPolicy` as well ([whose
   access keys a caller may
   manage](https://github.com/aursu/minio/blob/master/docs/multi-user/admin/README.md#service-account-management-permissions)).
+
+## MinIO aursu.15
+
+`.10`'s default MinIO image, `RELEASE.2026-12-12T17-34-29Z.aursu.15`, is aursu.14
+with more security fixes: policy wildcards matched in bounded time (a bucket policy
+with many `*` cost seconds of CPU per anonymous request), and no credentials or
+configuration values in `mc admin trace`, the server info of `mc admin info`,
+`mc batch describe` or the index of an encrypted zip archive ([release
+notes](https://github.com/aursu/minio/blob/master/fork/releases/aursu.15.md)).
+Every tenant should run it. A tenant that moves to it from aursu.13 or earlier
+needs everything "MinIO aursu.14" above says.
+
+What concerns the tenant's configuration, and so this Operator:
+
+- **The configuration check refuses more.** aursu.15's `--check-config` also
+  refuses four kinds of configuration that aursu.14 called valid and a start
+  refuses: a parity that does not fit every pool, port 0 or a mismatch of
+  `https://` endpoints and certificates in a multi-server layout, KES and MinIO
+  KMS settings that cannot be loaded, and `--ftp` or `--sftp` options a start
+  refuses. With aursu.15 such a change restarts nothing (`Failed`,
+  `RestartConfigurationInvalid`); with aursu.14 it was applied, and the servers
+  did not start ([install.md](install.md), "The configuration check").
+- **The check reads files.** It reads the files a start reads: the SFTP host key,
+  the FTP certificate and key, the KES client certificate, key and CA. The check
+  pod mounts what the pool's pod template mounts, except the drives, which are
+  empty directories in it. A key or certificate kept on a drive is missing there,
+  and a valid configuration is refused: keep it in a Secret, as `spec.kes`,
+  `spec.features.enableSFTP` and the tenant's certificates do.
+- **Rolling back to aursu.14** needs no step: aursu.15 changes no configuration,
+  IAM or on-disk format.
