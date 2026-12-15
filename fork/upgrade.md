@@ -1,7 +1,7 @@
 # Upgrading a cluster from the upstream Operator
 
 How to replace a running upstream MinIO Operator (`v6.0.x`, `v7.0.x`, `v7.1.x`)
-with this fork's `v7.1.1-aursu.10` on a cluster that already has tenants, and how to
+with this fork's `v7.1.1-aursu.11` on a cluster that already has tenants, and how to
 move the tenants to the fork's MinIO image in the same step. Upgrading from an
 earlier release of this fork is at the end. A new installation, the Argo CD
 Application, and how a tenant behaves when its servers restart are in
@@ -40,7 +40,10 @@ at the end before a tenant moves to it.
 `v7.1.1-aursu.10` is the code of `.9` with a new default MinIO image,
 `RELEASE.2026-12-12T17-34-29Z.aursu.15`, a security release whose configuration
 check refuses more configurations that a start refuses: read "MinIO aursu.15" at
-the end. Upgrading from `.7`, `.8` or `.9` is at the end.
+the end.
+`v7.1.1-aursu.11` is the code of `.10` with a new default MinIO image,
+`RELEASE.2026-12-14T23-54-00Z.aursu.16`, a security and data-loss release: read
+"MinIO aursu.16" at the end. Upgrading from `.7` … `.10` is at the end.
 
 ## What changes for a tenant
 
@@ -276,7 +279,7 @@ For each tenant, in Git with Argo CD:
   edit as the image: the Operator first updates the StatefulSets' pod template, then
   re-creates them with the new policy on its next sync, before step 2.4;
 - set `spec.image` to the fork's MinIO, e.g.
-  `ghcr.io/aursu/minio:RELEASE.2026-12-12T17-34-29Z.aursu.15`, and `spec.kes.image`
+  `ghcr.io/aursu/minio:RELEASE.2026-12-14T23-54-00Z.aursu.16`, and `spec.kes.image`
   to `quay.io/minio/kes:2025-03-12T09-35-18Z` if the tenant has KES.
 
 The running servers do not see any of it: they keep the environment and the
@@ -288,7 +291,7 @@ binary they started with.
 repository:
 
 ```sh
-git clone --depth 1 --branch v7.1.1-aursu.10 https://github.com/aursu/operator
+git clone --depth 1 --branch v7.1.1-aursu.11 https://github.com/aursu/operator
 helm upgrade <release> operator/helm/operator -n minio-operator -f <your values>
 ```
 
@@ -299,13 +302,13 @@ restores the replica count and updates the CRDs (the chart renders them).
 **Argo CD** with the Helm chart: point the Application at this repository
 ([install.md](install.md), "The Application"): `repoURL:
 https://github.com/aursu/operator`, `path: helm/operator`, `targetRevision:
-v7.1.1-aursu.10`, `helm.releaseName` the existing release, then turn automated sync
+v7.1.1-aursu.11`, `helm.releaseName` the existing release, then turn automated sync
 back on (or sync).
 
 **Kustomize:**
 
 ```sh
-kubectl apply --server-side -k 'github.com/aursu/operator/resources?ref=v7.1.1-aursu.10'
+kubectl apply --server-side -k 'github.com/aursu/operator/resources?ref=v7.1.1-aursu.11'
 ```
 
 The fork's `resources/` keeps upstream's names (namespace `minio-operator`,
@@ -373,7 +376,7 @@ kubectl -n minio-operator logs deployment/minio-operator | grep 'Sidecar image'
 kubectl -n minio-operator logs deployment/minio-operator | grep -c 'event bookmark expired'
 ```
 
-The first line names `ghcr.io/aursu/minio/operator-sidecar:v7.1.1-aursu.10`; the
+The first line names `ghcr.io/aursu/minio/operator-sidecar:v7.1.1-aursu.11`; the
 count is 0 ([note 13](notes/13-pod-informer-watchlist.md): a non-zero count means
 the Operator gets no pod events).
 
@@ -556,6 +559,19 @@ code is that of `.9`; the CRDs and the ClusterRole do not change.
 From `.8` or earlier straight to `.10`: what the steps above say up to `.9`, with
 aursu.15 as the default MinIO image where they say aursu.14.
 
+From `.10` to `.11` ([note 57](notes/57-default-minio-aursu16.md)): the Operator's
+code is that of `.10`; the CRDs and the ClusterRole do not change.
+
+- the sidecar image moves to the `.11` tag, patched into the running pods one pod
+  at a time: no MinIO server restarts;
+- a tenant without `spec.image` moves to `.11`'s default MinIO image, aursu.16:
+  pulled first, checked, then patched into every pod at once, only the `minio`
+  containers restarting. Set `spec.image` first if it should not, and read "MinIO
+  aursu.16" below first.
+
+From `.9` or earlier straight to `.11`: what the steps above say up to `.10`, with
+aursu.16 as the default MinIO image where they say aursu.15 or aursu.14.
+
 ## MinIO aursu.14
 
 `.9`'s default MinIO image, `RELEASE.2026-12-11T23-52-10Z.aursu.14`, is a security
@@ -645,3 +661,47 @@ What concerns the tenant's configuration, and so this Operator:
   `spec.features.enableSFTP` and the tenant's certificates do.
 - **Rolling back to aursu.14** needs no step: aursu.15 changes no configuration,
   IAM or on-disk format.
+
+## MinIO aursu.16
+
+`.11`'s default MinIO image, `RELEASE.2026-12-14T23-54-00Z.aursu.16`, is aursu.15
+with security fixes and fixes for data that was lost or returned wrong: the
+internode token no longer written to audit records, force-delete checked against
+the user's delete rights, an overwrite kept in the pool that holds the key, key
+rotation that changes only the key, lifecycle and batch expiry that no longer
+delete nested keys or a version written meanwhile, decommission and rebalance
+that no longer lose versions, and `partNumber` reads that return the part asked for
+([release
+notes](https://github.com/aursu/minio/blob/master/fork/releases/aursu.16.md)).
+Every tenant should run it. A tenant that moves to it from aursu.14 or earlier
+needs what "MinIO aursu.15" and "MinIO aursu.14" above say.
+
+What concerns the tenant's configuration, and so this Operator:
+
+- **Root credentials after audit logging.** Audit records written by earlier
+  releases may hold the internode token, signed with the root secret and accepted
+  by every server's storage API. If the tenant sent audit logs (`audit_webhook`,
+  `audit_kafka`) somewhere with wider access than its administrators, change
+  `MINIO_ROOT_PASSWORD` in the configuration Secret after the move (on
+  confirmation, [install.md](install.md), "Changing the configuration"), and delete
+  or restrict the old records. Only a new root secret makes the token invalid.
+- **Custom policies.** `mc rm --force --purge` now needs `s3:ForceDeleteObject`
+  on the key and the keys under it. `readwrite`, `consoleAdmin` and root have it;
+  a policy that lists its actions must add it.
+- **Several pools.** An overwrite of an existing key stays in the pool that holds
+  the key and fails with 507 when that pool is full, even if another pool has
+  room. Watch the usage of each pool, and add a pool before one fills.
+- **Draining a pool.** Every server must run aursu.16 before `mc admin
+  decommission start` or a rebalance: the Operator patches the image into every pod
+  at once, so wait until the tenant's pods all run it. After the decommission
+  completes and the pool leaves `spec.pools`, the servers must restart without it
+  before its servers go away; until then lifecycle "expire all versions" and batch
+  expiry fail. With Operator-driven restarts (the default) the Operator deletes the
+  pool's StatefulSet only once every remaining server runs without it ([note
+  30](notes/30-review-02-fixes.md)). With `v1.min.io/restarts: statefulset` it
+  asks the servers to restart and deletes the StatefulSet at once: check that the
+  remaining servers restarted before you rely on expiry.
+- **The release image's credentials** change does not concern a tenant: the
+  Operator refuses a tenant without a root user and password and gives them to
+  the servers through `config.env`. A missing `/run/secrets/access_key` in the pod
+  is not an error then.

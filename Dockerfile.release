@@ -51,7 +51,7 @@ COPY --from=ca /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem /out/tls-ca-bun
 # Rocky Linux rebuilds 9-ubi-micro every week (Sundays, about 08:30 UTC)
 # and the registry stops serving the previous digest: a release build after
 # that fails with "not found" until this digest is bumped (note 18).
-FROM quay.io/rockylinux/rockylinux:9-ubi-micro@sha256:56beb2865c39f46979f2f200b44001d285ca082c6ef677cd9be87d59217df681 AS base
+FROM quay.io/rockylinux/rockylinux:9-ubi-micro@sha256:5a63da5cd911d7d257180778b664e5dc6af2cda4d6c97488be4c3c5a70216a99 AS base
 
 ARG RELEASE=""
 

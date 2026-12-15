@@ -101,3 +101,4 @@ A release `v7.1.1-aursu.<N>` is a pull request, then a tag; the tag starts
 | 54 | [the new MinIO binary checks the new configuration before every server restarts](notes/54-config-check-pod.md) |
 | 55 | [Go 1.27.5 and x/net 0.64.0](notes/55-go-1.27.5.md) |
 | 56 | [default MinIO image aursu.15, and the check after minio#211](notes/56-default-minio-aursu15.md) |
+| 57 | [default MinIO image aursu.16](notes/57-default-minio-aursu16.md) |
