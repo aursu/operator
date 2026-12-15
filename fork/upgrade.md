@@ -1,7 +1,7 @@
 # Upgrading a cluster from the upstream Operator
 
 How to replace a running upstream MinIO Operator (`v6.0.x`, `v7.0.x`, `v7.1.x`)
-with this fork's `v7.1.1-aursu.10` on a cluster that already has tenants, and how to
+with this fork's `v7.1.1-aursu.11` on a cluster that already has tenants, and how to
 move the tenants to the fork's MinIO image in the same step. Upgrading from an
 earlier release of this fork is at the end. A new installation, the Argo CD
 Application, and how a tenant behaves when its servers restart are in
@@ -40,7 +40,10 @@ at the end before a tenant moves to it.
 `v7.1.1-aursu.10` is the code of `.9` with a new default MinIO image,
 `RELEASE.2026-12-12T17-34-29Z.aursu.15`, a security release whose configuration
 check refuses more configurations that a start refuses: read "MinIO aursu.15" at
-the end. Upgrading from `.7`, `.8` or `.9` is at the end.
+the end.
+`v7.1.1-aursu.11` is the code of `.10` with a new default MinIO image,
+`RELEASE.2026-12-14T23-54-00Z.aursu.16`, a security and data-loss release: read
+"MinIO aursu.16" at the end. Upgrading from `.7` … `.10` is at the end.
 
 ## What changes for a tenant
 
@@ -288,7 +291,7 @@ binary they started with.
 repository:
 
 ```sh
-git clone --depth 1 --branch v7.1.1-aursu.10 https://github.com/aursu/operator
+git clone --depth 1 --branch v7.1.1-aursu.11 https://github.com/aursu/operator
 helm upgrade <release> operator/helm/operator -n minio-operator -f <your values>
 ```
 
@@ -299,13 +302,13 @@ restores the replica count and updates the CRDs (the chart renders them).
 **Argo CD** with the Helm chart: point the Application at this repository
 ([install.md](install.md), "The Application"): `repoURL:
 https://github.com/aursu/operator`, `path: helm/operator`, `targetRevision:
-v7.1.1-aursu.10`, `helm.releaseName` the existing release, then turn automated sync
+v7.1.1-aursu.11`, `helm.releaseName` the existing release, then turn automated sync
 back on (or sync).
 
 **Kustomize:**
 
 ```sh
-kubectl apply --server-side -k 'github.com/aursu/operator/resources?ref=v7.1.1-aursu.10'
+kubectl apply --server-side -k 'github.com/aursu/operator/resources?ref=v7.1.1-aursu.11'
 ```
 
 The fork's `resources/` keeps upstream's names (namespace `minio-operator`,
@@ -373,7 +376,7 @@ kubectl -n minio-operator logs deployment/minio-operator | grep 'Sidecar image'
 kubectl -n minio-operator logs deployment/minio-operator | grep -c 'event bookmark expired'
 ```
 
-The first line names `ghcr.io/aursu/minio/operator-sidecar:v7.1.1-aursu.10`; the
+The first line names `ghcr.io/aursu/minio/operator-sidecar:v7.1.1-aursu.11`; the
 count is 0 ([note 13](notes/13-pod-informer-watchlist.md): a non-zero count means
 the Operator gets no pod events).
 
@@ -555,6 +558,19 @@ code is that of `.9`; the CRDs and the ClusterRole do not change.
 
 From `.8` or earlier straight to `.10`: what the steps above say up to `.9`, with
 aursu.15 as the default MinIO image where they say aursu.14.
+
+From `.10` to `.11` ([note 57](notes/57-default-minio-aursu16.md)): the Operator's
+code is that of `.10`; the CRDs and the ClusterRole do not change.
+
+- the sidecar image moves to the `.11` tag, patched into the running pods one pod
+  at a time: no MinIO server restarts;
+- a tenant without `spec.image` moves to `.11`'s default MinIO image, aursu.16:
+  pulled first, checked, then patched into every pod at once, only the `minio`
+  containers restarting. Set `spec.image` first if it should not, and read "MinIO
+  aursu.16" below first.
+
+From `.9` or earlier straight to `.11`: what the steps above say up to `.10`, with
+aursu.16 as the default MinIO image where they say aursu.15 or aursu.14.
 
 ## MinIO aursu.14
 
