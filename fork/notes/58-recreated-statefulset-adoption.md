@@ -129,7 +129,14 @@ deleting pods, no name check, the wait switched off) each fail a test.
 
 The Kind test `testing/pool-recreate.sh`, step "Policy and image in one edit",
 now also checks the events of the final restart target: a `RestartPrePulling`
-for it, and no "Target ... recorded; no pod needs a restart".
+for it, and no "Target ... recorded; no pod needs a restart". It reads them
+from the Operator's log, not from the API. client-go's event recorder keeps
+only the first 25 events of each type (`Normal`, `Warning`) per object, then
+one in five minutes (`tools/record/events_cache.go`, `defaultSpamBurst`,
+`defaultSpamQPS`, `getSpamKey`; v0.35.3), and the earlier steps of this test
+emit more than 25 `Normal` events on the tenant. The first CI run of this PR
+read the API: the Operator logged `RestartPrePulling` for the target, the API
+had no such event, and the step failed.
 
 Run on the build host in `golang:1.27.5`: `go build ./...`, `go vet`, `gofmt`,
 `go test ./pkg/...` (all green), golangci-lint v2.15.0 with the repository's

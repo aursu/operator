@@ -57,12 +57,13 @@ function pods_state_of() {
   echo "$state"
 }
 
-# usage: tenant_event_messages <reason>
-# the messages of the tenant's events of that reason, one per line
-function tenant_event_messages() {
-  kubectl -n "$namespace" get events \
-    --field-selector "involvedObject.kind=Tenant,involvedObject.name=${tenant},reason=$1" \
-    -o jsonpath='{range .items[*]}{.message}{"\n"}{end}'
+# usage: operator_event_messages <reason>
+# the messages of the Operator's events of that reason, one per line, from
+# its log: the API keeps only the first 25 events of each type per object,
+# then one in five minutes (client-go's spam filter), and this test emits
+# more than that on the tenant
+function operator_event_messages() {
+  operator_logs | grep -o "reason: '$1' .*" | sed "s/^reason: '$1' //"
 }
 
 function sts_policies() {
@@ -185,11 +186,11 @@ function main() {
   if [[ -z $target ]]; then
     die "the tenant has no restart target"
   fi
-  if tenant_event_messages RestartTargetRecorded | grep -q "Target ${target} recorded; no pod needs a restart"; then
+  if operator_event_messages RestartTargetRecorded | grep -q "Target ${target} recorded; no pod needs a restart"; then
     print_tenant_diagnostics "$namespace" "$tenant_selector"
     die "the target ${target} of the new image was recorded as one that restarts no pod"
   fi
-  if ! tenant_event_messages RestartPrePulling | grep -q "before the restart to ${target}"; then
+  if ! operator_event_messages RestartPrePulling | grep -q "before the restart to ${target}"; then
     print_tenant_diagnostics "$namespace" "$tenant_selector"
     die "no pre-pull for the target ${target} of the new image"
   fi
