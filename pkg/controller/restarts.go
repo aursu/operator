@@ -113,6 +113,14 @@ func (c *Controller) syncRestarts(ctx context.Context, tenant *miniov2.Tenant, p
 		// pods just deleted are still in the informer cache
 		return time.Second, nil
 	}
+	if waiting := c.podsNotAdopted(pools); waiting != "" {
+		// A StatefulSet re-created for its podManagementPolicy (fork note 20)
+		// has not taken over its pods yet: they would count as none, and the
+		// target would be recorded without the pre-pull and the configuration
+		// check that a change of the template needs (fork note 58).
+		klog.V(2).Infof("'%s': %s", key, waiting)
+		return time.Second, nil
+	}
 
 	view, err := c.restartView(ctx, pools)
 	if err != nil {
@@ -491,6 +499,55 @@ func (c *Controller) poolPods(ss *appsv1.StatefulSet) ([]*corev1.Pod, error) {
 		pods = append(pods, pod)
 	}
 	return pods, nil
+}
+
+// podsNotAdopted returns why the pods of a pool are not all its own yet, or
+// "" when they are. A pool StatefulSet deleted with orphan propagation and
+// created again (recreateStatefulSetForPolicy) leaves its pods without a
+// controller, or with the deleted StatefulSet's until the garbage collector
+// removes it, for a few seconds. Counted are only the pods the StatefulSet
+// controller will take over: named <StatefulSet>-<ordinal>, not being
+// deleted, with no controller or the deleted StatefulSet of the same name. A
+// pod another controller owns is never adopted and holds nothing.
+func (c *Controller) podsNotAdopted(pools []restartPool) string {
+	for _, p := range pools {
+		selector, err := metav1.LabelSelectorAsSelector(p.live.Spec.Selector)
+		if err != nil {
+			// restartView reports it
+			return ""
+		}
+		objs, err := c.podInformer.GetIndexer().ByIndex(cache.NamespaceIndex, p.live.Namespace)
+		if err != nil {
+			return ""
+		}
+		for _, obj := range objs {
+			pod, ok := obj.(*corev1.Pod)
+			if !ok || pod.DeletionTimestamp != nil || !selector.Matches(labels.Set(pod.Labels)) ||
+				!statefulSetMemberName(p.live.Name, pod.Name) {
+				continue
+			}
+			owner := metav1.GetControllerOf(pod)
+			if owner == nil || (owner.Kind == "StatefulSet" && owner.Name == p.live.Name && owner.UID != p.live.UID) {
+				return fmt.Sprintf("waiting for StatefulSet %s to adopt pod %s", p.live.Name, pod.Name)
+			}
+		}
+	}
+	return ""
+}
+
+// statefulSetMemberName reports whether name is that of a pod of the
+// StatefulSet ss: <ss>-<ordinal>.
+func statefulSetMemberName(ss, name string) bool {
+	ordinal, ok := strings.CutPrefix(name, ss+"-")
+	if !ok || ordinal == "" {
+		return false
+	}
+	for _, r := range ordinal {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // poolRevisions returns the ControllerRevisions of a pool StatefulSet by name:

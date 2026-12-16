@@ -16,9 +16,11 @@
 # A new podManagementPolicy re-creates the pools' StatefulSets (fork note 20):
 # on a tenant of two pools the pods stay and MinIO is not restarted; a
 # StatefulSet deleted by hand with --cascade=orphan comes back without a MinIO
-# restart; a policy change made together with an image change converges (the
-# template is updated first, the StatefulSets are re-created after it, and both
-# pools end on the new image). This script requires: kubectl, kind, jq.
+# restart; a policy change made together with an image change converges: the
+# StatefulSets are re-created with the new template, the restart waits until
+# they have adopted their pods and then pre-pulls the image before it patches
+# the pods (fork note 58), and both pools end on the new image. This script
+# requires: kubectl, kind, jq.
 
 SCRIPT_DIR=$(dirname "$0")
 export SCRIPT_DIR
@@ -53,6 +55,15 @@ function pods_state_of() {
     die "want $1 pods of ${tenant}"
   fi
   echo "$state"
+}
+
+# usage: operator_event_messages <reason>
+# the messages of the Operator's events of that reason, one per line, from
+# its log: the API keeps only the first 25 events of each type per object,
+# then one in five minutes (client-go's spam filter), and this test emits
+# more than that on the tenant
+function operator_event_messages() {
+  operator_logs | grep -o "reason: '$1' .*" | sed "s/^reason: '$1' //"
 }
 
 function sts_policies() {
@@ -123,7 +134,7 @@ function wait_pods_image() {
 }
 
 function main() {
-  local before restarts
+  local before restarts target
 
   if [[ ${TEST_MINIO_TAG} != "${same_image_tag}" ]]; then
     die "TEST_MINIO_TAG is ${TEST_MINIO_TAG}: set same_image to its digest"
@@ -167,6 +178,21 @@ function main() {
   wait_pods_image "$same_image" 8
   if operator_logs | grep -q 'all pools are required to be on the same MinIO version'; then
     die "the pools ended on different images"
+  fi
+  # The re-created StatefulSets' pods were adopted before the restart was
+  # decided: the target of the new image was pre-pulled, never recorded as
+  # one that restarts no pod (issue #74, fork note 58).
+  target=$(kubectl -n "$namespace" get tenant "$tenant" -o jsonpath='{.status.restart.target}')
+  if [[ -z $target ]]; then
+    die "the tenant has no restart target"
+  fi
+  if operator_event_messages RestartTargetRecorded | grep -q "Target ${target} recorded; no pod needs a restart"; then
+    print_tenant_diagnostics "$namespace" "$tenant_selector"
+    die "the target ${target} of the new image was recorded as one that restarts no pod"
+  fi
+  if ! operator_event_messages RestartPrePulling | grep -q "before the restart to ${target}"; then
+    print_tenant_diagnostics "$namespace" "$tenant_selector"
+    die "no pre-pull for the target ${target} of the new image"
   fi
   check_tenant_status "$namespace" "$tenant"
   check_informer_bookmarks "$namespace" "$tenant"
