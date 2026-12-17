@@ -1,6 +1,7 @@
 # 60 - `podManagementPolicy` in an edit of its own
 
-Date: 2026-12-17.
+Date: 2026-12-17. The code fix is [note 61](61-recreated-statefulset-keeps-pod-template.md)
+(`.13`); step 2.5 is needed only for Operators before it.
 
 ## Problem
 

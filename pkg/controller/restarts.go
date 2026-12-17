@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/minio/madmin-go/v3"
@@ -1241,6 +1242,24 @@ func (c *Controller) deleteRestartPod(ctx context.Context, key string, pod *core
 	return nil
 }
 
+// deleteRestartPods deletes the pods concurrently, so that the last delete
+// does not wait for the API server's answers to all the others: one after
+// another they spread over 0.75-1.9 s on a 7-server tenant, 5.7 s while the
+// API server was slow (issue #74), and every server deleted first stayed
+// down that much longer (fork note 62). A pod that cannot be deleted does
+// not hold back the others; the errors are returned together.
+func (c *Controller) deleteRestartPods(ctx context.Context, key string, pods []restarts.PodState) error {
+	errs := make([]error, len(pods))
+	var wg sync.WaitGroup
+	for i, s := range pods {
+		wg.Go(func() {
+			errs[i] = c.deleteRestartPod(ctx, key, s.Pod)
+		})
+	}
+	wg.Wait()
+	return errors.Join(errs...)
+}
+
 // observePodDeletion is called by the pod informer when a pod is gone.
 func (c *Controller) observePodDeletion(obj interface{}) {
 	pod, ok := obj.(*corev1.Pod)
@@ -1543,10 +1562,8 @@ func updateRevisionsReady(view *restartView) string {
 func (c *Controller) restartAllServers(ctx context.Context, tenant *miniov2.Tenant, key string, view *restartView, detail string) (string, error) {
 	pods := outdated(view.states)
 	if view.class != restarts.ClassServersImage {
-		for _, s := range pods {
-			if err := c.deleteRestartPod(ctx, key, s.Pod); err != nil {
-				return "", err
-			}
+		if err := c.deleteRestartPods(ctx, key, pods); err != nil {
+			return "", err
 		}
 		c.recorder.Event(tenant, corev1.EventTypeNormal, "RestartServers",
 			fmt.Sprintf("Every outdated pod deleted at once%s (class %s, target %s)", detail, view.class, view.target))

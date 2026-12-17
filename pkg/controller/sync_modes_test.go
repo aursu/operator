@@ -223,8 +223,8 @@ func (b *modeBench) syncs(trace *strings.Builder, n int) {
 		for _, a := range b.minio.Actions() {
 			fmt.Fprintf(trace, "   minio %s\n", actionLine(a))
 		}
-		for _, a := range b.kube.Actions() {
-			fmt.Fprintf(trace, "   kube  %s\n", actionLine(a))
+		for _, line := range kubeActionLines(b.kube.Actions()) {
+			fmt.Fprintf(trace, "   kube  %s\n", line)
 		}
 		for _, e := range drain(b.recorder) {
 			fmt.Fprintf(trace, "   event %s\n", e)
@@ -232,6 +232,31 @@ func (b *modeBench) syncs(trace *strings.Builder, n int) {
 		b.catchUp()
 	}
 	b.state(trace)
+}
+
+// kubeActionLines are the trace lines of the actions, with every run of pod
+// deletes in name order: the pods of a restart are deleted concurrently
+// (fork note 62), in no fixed order.
+func kubeActionLines(actions []k8stesting.Action) []string {
+	lines := make([]string, len(actions))
+	for i, a := range actions {
+		lines[i] = actionLine(a)
+	}
+	podDelete := func(i int) bool {
+		return actions[i].GetVerb() == "delete" && actions[i].GetResource().Resource == "pods"
+	}
+	for start := 0; start < len(actions); start++ {
+		if !podDelete(start) {
+			continue
+		}
+		end := start
+		for end < len(actions) && podDelete(end) {
+			end++
+		}
+		sort.Strings(lines[start:end])
+		start = end
+	}
+	return lines
 }
 
 // catchUp plays the API server, the StatefulSet controller and the informers.
@@ -370,9 +395,34 @@ func (b *modeBench) revision(ss *appsv1.StatefulSet) string {
 		},
 		Data: runtime.RawExtension{Raw: raw},
 	}
-	if _, err := b.kube.AppsV1().ControllerRevisions("ns").Create(context.Background(), revision, metav1.CreateOptions{}); err != nil &&
-		!strings.Contains(err.Error(), "already exists") {
+	// numbered as the StatefulSet controller does: a new revision, or an
+	// older one taken again, gets the highest number (recreatedTemplate
+	// reads the newest)
+	revisions, err := b.kube.AppsV1().ControllerRevisions("ns").List(context.Background(), metav1.ListOptions{
+		LabelSelector: metav1.FormatLabelSelector(ss.Spec.Selector),
+	})
+	if err != nil {
 		b.t.Fatal(err)
+	}
+	var newest int64
+	var own *appsv1.ControllerRevision
+	for i := range revisions.Items {
+		newest = max(newest, revisions.Items[i].Revision)
+		if revisions.Items[i].Name == name {
+			own = &revisions.Items[i]
+		}
+	}
+	switch {
+	case own == nil:
+		revision.Revision = newest + 1
+		if _, err := b.kube.AppsV1().ControllerRevisions("ns").Create(context.Background(), revision, metav1.CreateOptions{}); err != nil {
+			b.t.Fatal(err)
+		}
+	case own.Revision < newest:
+		own.Revision = newest + 1
+		if _, err := b.kube.AppsV1().ControllerRevisions("ns").Update(context.Background(), own, metav1.UpdateOptions{}); err != nil {
+			b.t.Fatal(err)
+		}
 	}
 	return name
 }
@@ -525,6 +575,15 @@ func TestSyncModes(t *testing.T) {
 	environment := func(t *miniov2.Tenant) {
 		t.Spec.Env = append(t.Spec.Env, corev1.EnvVar{Name: "MINIO_BROWSER", Value: "off"})
 	}
+	// a new podManagementPolicy re-creates the StatefulSet (fork note 20)
+	policyAndImage := func(t *miniov2.Tenant) {
+		if t.Spec.PodManagementPolicy == appsv1.OrderedReadyPodManagement {
+			t.Spec.PodManagementPolicy = appsv1.ParallelPodManagement
+		} else {
+			t.Spec.PodManagementPolicy = appsv1.OrderedReadyPodManagement
+		}
+		image(t)
+	}
 	// what a configuration check pod ends with (fork note 54); the zero value
 	// is a valid configuration
 	type check struct {
@@ -564,6 +623,13 @@ func TestSyncModes(t *testing.T) {
 			addPool(t)
 			image(t)
 		}, check{}},
+		// fork note 61: the re-created StatefulSet keeps the pods' template
+		// until the pre-pull and the check
+		{"policy and image change", false, policyAndImage, check{}},
+		{"policy and image change refused by the check", false, policyAndImage, check{
+			2,
+			"Loading the configuration\n" + `{"check":"config","result":"invalid","findings":[{"subsystem":"storage_class","keys":["MINIO_STORAGE_CLASS_STANDARD"],"effect":"fatal"}]}`,
+		}},
 		{"restart mode switched", false, func(t *miniov2.Tenant) {
 			if t.RestartsByOperator() {
 				t.Annotations = map[string]string{miniov2.RestartsAnnotation: miniov2.RestartsStatefulSet}

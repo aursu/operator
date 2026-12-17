@@ -33,11 +33,16 @@ package controller
 // new sidecar) is applied first by the normal update; the policy follows on
 // the next sync. With Operator-driven restarts updatePools writes no template
 // (syncRestarts does, after the pre-pull and the configuration check), so the
-// StatefulSet is re-created at once and the create path writes the new
-// template; syncRestarts waits until the new StatefulSet has adopted its pods
-// (podsNotAdopted) and then restarts them as for any change of the template,
-// checks first (fork note 58). Every pool whose policy differs is deleted in
-// the same sync, so the pools of a tenant come back together.
+// StatefulSet is re-created at once. The create path gives it the template of
+// the StatefulSet it replaces, read from the newest ControllerRevision the
+// deleted one left behind (recreatedTemplate), not the Tenant's: a pod the
+// StatefulSet controller creates again before the restart (a drain, a
+// deleted pod) comes back on the template already checked, never on one
+// MinIO may refuse (fork note 61). syncRestarts waits until the new
+// StatefulSet has adopted its pods (podsNotAdopted, fork note 58) and then
+// brings the Tenant's template as for any change of it: pre-pull, check,
+// write, restart. Every pool whose policy differs is deleted in the same
+// sync, so the pools of a tenant come back together.
 //
 // The sync that creates the StatefulSet again must not treat the pool as new:
 // for a new pool the Operator restarts the servers of the pools before it so
@@ -50,10 +55,12 @@ import (
 
 	miniov1 "github.com/minio/operator/pkg/apis/minio.min.io/v1"
 	miniov2 "github.com/minio/operator/pkg/apis/minio.min.io/v2"
+	"github.com/minio/operator/pkg/restarts"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/record"
 	"k8s.io/klog/v2"
@@ -145,4 +152,43 @@ func recreateStatefulSetForPolicy(ctx context.Context, kubeClient kubernetes.Int
 		recorder.Event(tenant, corev1.EventTypeNormal, "StatefulSetRecreated", msg)
 	}
 	return true, nil
+}
+
+// recreatedTemplate returns the pod template of the StatefulSet that ss
+// replaces: the one recorded by the newest ControllerRevision of ss's
+// selector that the deleted StatefulSet left behind, or nil when there is
+// none. Left behind are the revisions without a controller (orphaned with
+// the StatefulSet) or still controlled by a StatefulSet of ss's name. The
+// newest revision is the deleted StatefulSet's own template: the StatefulSet
+// controller gives the highest number to the revision of the current
+// template, also when it reuses an older one. A StatefulSet created with that
+// template takes the same revision again, so its pods are not outdated by
+// the re-creation alone.
+func recreatedTemplate(ctx context.Context, kubeClient kubernetes.Interface, ss *appsv1.StatefulSet) (*corev1.PodTemplateSpec, error) {
+	selector, err := metav1.LabelSelectorAsSelector(ss.Spec.Selector)
+	if err != nil {
+		return nil, err
+	}
+	list, err := kubeClient.AppsV1().ControllerRevisions(ss.Namespace).List(ctx, metav1.ListOptions{LabelSelector: selector.String()})
+	if err != nil {
+		return nil, fmt.Errorf("the revisions of StatefulSet %s/%s: %w", ss.Namespace, ss.Name, err)
+	}
+	var newest *appsv1.ControllerRevision
+	for i := range list.Items {
+		revision := &list.Items[i]
+		if !selector.Matches(labels.Set(revision.Labels)) {
+			continue
+		}
+		if owner := metav1.GetControllerOf(revision); owner != nil && (owner.Kind != "StatefulSet" || owner.Name != ss.Name) {
+			continue
+		}
+		if newest == nil || revision.Revision > newest.Revision ||
+			(revision.Revision == newest.Revision && revision.Name > newest.Name) {
+			newest = revision
+		}
+	}
+	if newest == nil {
+		return nil, nil
+	}
+	return restarts.TemplateFromRevision(newest)
 }

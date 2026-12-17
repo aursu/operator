@@ -86,6 +86,10 @@ The comment of `pool-recreate.go` now says what each restart mode does.
   kept between syncs, and the adoption would still have to be waited for:
   classifying pods before it gives class `None` whatever the template. The
   wait is the part that matters, and it is enough on its own. Rejected.
+  **Corrected 2026-12-17:** the wait was not enough on its own, and the old
+  template is not gone: the deleted StatefulSet's ControllerRevisions stay,
+  orphaned with the pods. `.13` re-creates with the newest of them
+  ([note 61](61-recreated-statefulset-keeps-pod-template.md)).
 - **Tell the guide to change the policy as its own step.** The code must be
   safe for any edit the Tenant accepts. Rejected; `upgrade.md` unchanged.
   **Corrected 2026-12-17:** the guide does so now, until the code is safe
@@ -111,7 +115,8 @@ pre-pull cannot finish, and while a blocker holds. A pod that comes back in that
 window on a refused template is left as it is (the refused target returns
 early); one that comes back on a template not yet checked keeps the tenant
 yellow, and the restart stays `Blocked` (`TenantNotHealthy`). Both end only with
-a Tenant edit. Unit probes confirmed all three cases.
+a Tenant edit. Unit probes confirmed all three cases. Fixed in `.13`
+([note 61](61-recreated-statefulset-keeps-pod-template.md)).
 
 Finding 1 of issue #74 (deleted pods kept until their grace period ends) is not
 explained by the Operator's code. The data for it is asked for in the issue.

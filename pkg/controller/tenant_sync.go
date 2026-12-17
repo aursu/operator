@@ -157,6 +157,25 @@ func (c *Controller) ensurePools(ctx context.Context, s *tenantSync) (*Result, e
 				HostsTemplate:       c.hostsTemplate,
 				OperatorVersion:     c.operatorVersion,
 			})
+			recreatedWith := ""
+			if tenant.RestartsByOperator() && poolRecreated(poolStatusOf(tenant, ssName)) {
+				// The pods run the template of the StatefulSet that was deleted: keep it, the
+				// Tenant's comes through the restart, checked first (fork note 61). With the
+				// StatefulSet restart mode the template was written before the re-creation.
+				template, err := recreatedTemplate(ctx, c.kubeClientSet, ss)
+				switch {
+				case err != nil:
+					c.recorder.Event(tenant, corev1.EventTypeWarning, "PoolRecreatedFromTenant",
+						fmt.Sprintf("StatefulSet of pool %s re-created with the Tenant's template: %v", pool.Name, err))
+				case template == nil:
+					klog.Warningf("'%s/%s': pool %s: no revision of the deleted StatefulSet; re-created with the Tenant's template",
+						tenant.Namespace, tenant.Name, pool.Name)
+					recreatedWith = "; with the Tenant's template (no revision left)"
+				default:
+					ss.Spec.Template = *template
+					recreatedWith = "; with the template its pods run"
+				}
+			}
 			ss, err = c.kubeClientSet.AppsV1().StatefulSets(tenant.Namespace).Create(ctx, ss, cOpts)
 			if err != nil {
 				return stopWith(Result{}, err)
@@ -170,7 +189,7 @@ func (c *Controller) ensurePools(ctx context.Context, s *tenantSync) (*Result, e
 				// of the other pools already have this pool in their arguments, so this is not an
 				// expansion: keep the pool initialized and do not restart MinIO.
 				c.recorder.Event(tenant, corev1.EventTypeNormal, "PoolRecreated",
-					fmt.Sprintf("StatefulSet of initialized pool %s re-created; no restart", pool.Name))
+					fmt.Sprintf("StatefulSet of initialized pool %s re-created%s; no restart", pool.Name, recreatedWith))
 			} else {
 				c.recorder.Event(tenant, corev1.EventTypeNormal, "PoolCreated", fmt.Sprintf("Tenant pool %s created", pool.Name))
 				// Report the pool is properly created
