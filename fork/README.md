@@ -107,3 +107,4 @@ A release `v7.1.1-aursu.<N>` is a pull request, then a tag; the tag starts
 | 60 | [`podManagementPolicy` in an edit of its own](notes/60-policy-edit-of-its-own.md) |
 | 61 | [a re-created StatefulSet keeps the template its pods run](notes/61-recreated-statefulset-keeps-pod-template.md) |
 | 62 | [the pods of an all-at-once restart are deleted concurrently](notes/62-restart-pods-deleted-concurrently.md) |
+| 63 | [release v7.1.1-aursu.13: the re-created StatefulSet's template, concurrent deletes](notes/63-release-13.md) |
