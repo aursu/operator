@@ -13,7 +13,10 @@ terminating StatefulSet's orphan finalizer).
    stay. The next sync creates the StatefulSet again from the Tenant (the
    existing "Deploying pool" path) and it adopts the pods. Event
    `StatefulSetRecreated` on the Tenant. A StatefulSet the Tenant does
-   not control is left alone.
+   not control is left alone. With Operator-driven restarts the created
+   StatefulSet takes the template its pods run, from the deleted one's
+   newest ControllerRevision, and the Tenant's template follows through the
+   restart (since `.13`, [note 61](61-recreated-statefulset-keeps-pod-template.md)).
 2. **Only when the new StatefulSet is the old one with another policy**, so
    that its pods are adopted with the same revision and nothing restarts:
    - the update the sync has just sent left the StatefulSet's generation as
