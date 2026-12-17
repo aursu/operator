@@ -1,7 +1,7 @@
 # Upgrading a cluster from the upstream Operator
 
 How to replace a running upstream MinIO Operator (`v6.0.x`, `v7.0.x`, `v7.1.x`)
-with this fork's `v7.1.1-aursu.12` on a cluster that already has tenants, and how to
+with this fork's `v7.1.1-aursu.13` on a cluster that already has tenants, and how to
 move the tenants to the fork's MinIO image in the same step. Upgrading from an
 earlier release of this fork is at the end. A new installation, the Argo CD
 Application, and how a tenant behaves when its servers restart are in
@@ -47,7 +47,11 @@ the end.
 `v7.1.1-aursu.12` keeps that default image and fixes one restart path: a Tenant
 edit that changes `podManagementPolicy` together with the image or the
 configuration (step 2.2 below) now gets the pre-pull and the configuration check
-before its servers restart. Upgrading from `.7` … `.11` is at the end.
+before its servers restart.
+`v7.1.1-aursu.13` keeps that default image. A StatefulSet re-created for a new
+`podManagementPolicy` keeps the template its pods run until the new one is pulled
+and checked, and an all-at-once restart deletes its pods concurrently. Upgrading
+from `.7` … `.12` is at the end.
 
 ## What changes for a tenant
 
@@ -174,7 +178,7 @@ kubectl get tenants -A -o jsonpath='{range .items[*]}{.metadata.namespace}{"\n"}
   of many servers restart all pods at once (the Operator does, 2.3).
 - **`podManagementPolicy=OrderedReady`**: restarting all pods at once still brings
   them back one at a time (see "What changes for a tenant"). To have them start
-  together, set `Parallel`; 2.5 says in which edit. The field cannot change in a StatefulSet:
+  together, set `Parallel` (2.2, 2.5). The field cannot change in a StatefulSet:
   an Operator with [note 20](notes/20-pool-statefulset-recreate.md) re-creates the
   StatefulSet itself, keeping the pods; it refuses (event
   `StatefulSetNotRecreated`) for a StatefulSet whose pods carry the legacy
@@ -280,8 +284,7 @@ For each tenant, in Git with Argo CD:
 - remove a readiness or startup probe on `/minio/health/cluster` (1.3);
 - `spec.podManagementPolicy: Parallel` if it is `OrderedReady` and the Operator you
   install has [note 20](notes/20-pool-statefulset-recreate.md) (1.3): the Operator
-  re-creates the StatefulSets with the new policy and keeps the pods. Read 2.5
-  first: in most cases the policy goes into an edit of its own, after the upgrade;
+  re-creates the StatefulSets with the new policy and keeps the pods (2.5);
 - set `spec.image` to the fork's MinIO, e.g.
   `ghcr.io/aursu/minio:RELEASE.2026-12-14T23-54-00Z.aursu.16`, and `spec.kes.image`
   to `quay.io/minio/kes:2025-03-12T09-35-18Z` if the tenant has KES.
@@ -295,7 +298,7 @@ binary they started with.
 repository:
 
 ```sh
-git clone --depth 1 --branch v7.1.1-aursu.12 https://github.com/aursu/operator
+git clone --depth 1 --branch v7.1.1-aursu.13 https://github.com/aursu/operator
 helm upgrade <release> operator/helm/operator -n minio-operator -f <your values>
 ```
 
@@ -306,13 +309,13 @@ restores the replica count and updates the CRDs (the chart renders them).
 **Argo CD** with the Helm chart: point the Application at this repository
 ([install.md](install.md), "The Application"): `repoURL:
 https://github.com/aursu/operator`, `path: helm/operator`, `targetRevision:
-v7.1.1-aursu.12`, `helm.releaseName` the existing release, then turn automated sync
+v7.1.1-aursu.13`, `helm.releaseName` the existing release, then turn automated sync
 back on (or sync).
 
 **Kustomize:**
 
 ```sh
-kubectl apply --server-side -k 'github.com/aursu/operator/resources?ref=v7.1.1-aursu.12'
+kubectl apply --server-side -k 'github.com/aursu/operator/resources?ref=v7.1.1-aursu.13'
 ```
 
 The fork's `resources/` keeps upstream's names (namespace `minio-operator`,
@@ -371,39 +374,22 @@ window lasts until about half of the servers have restarted (~50 s with 4
 servers, longer with more). For a tenant of several pools, wait until every
 pool's StatefulSet shows the new revision.
 
-### 2.5 `podManagementPolicy` in an edit of its own
+### 2.5 `podManagementPolicy` together with the image
 
-A StatefulSet that the Operator re-creates for a new policy takes its pod template
-from the Tenant ([note 20](notes/20-pool-statefulset-recreate.md)). When the same
-edit changes the image or the configuration, the StatefulSet carries the new
-template before the Operator has pulled the image and checked the configuration.
-In an upgrade from upstream that is always the case: the fork's template differs
-from upstream's. Until the restart is done (`RestartDone`), a pod that is
-re-created for any other reason (a drain, an eviction, a lost node) starts on that
-template ([note 60](notes/60-policy-edit-of-its-own.md)):
+A StatefulSet that the Operator re-creates for a new policy keeps the pod template
+its pods run ([note 61](notes/61-recreated-statefulset-keeps-pod-template.md)).
+The Tenant's new image and configuration reach it as any change of the template
+does: after the pre-pull and the configuration check. A pod re-created meanwhile
+(a drain, an eviction, a lost node) starts on the template the other pods run. So
+the policy can change in the same edit as the image (2.2).
 
-- the check refuses the configuration (`Failed`, `RestartConfigurationInvalid`):
-  that pod cannot start, and the Operator does nothing about it until the Tenant
-  changes;
-- the tenant is not green when the restart is due: that pod cannot join the
-  others, the tenant stays yellow, and the restart stays `Blocked`
-  (`TenantNotHealthy`) until the Tenant changes.
-
-A policy changed while no other change of the pod template is pending re-creates
-the StatefulSet with the template its pods run: nothing restarts (event
-`RestartTargetRecorded`, "no pod needs a restart"). So:
-
-- **A tenant already on the fork's Operator:** the policy first, alone. Once every
-  StatefulSet shows it (`StatefulSetRecreated`, the second command of 1.3), the
-  image or the configuration.
-- **From upstream:** keep the policy in 2.2 and change it after step 3, alone. Set
-  `spec.podManagementPolicy` to the policy the StatefulSets have now (the second
-  command of 1.3): a Tenant without the field means `Parallel`. The restart of 2.3
-  then brings the pods back one at a time (see "What changes for a tenant").
-- **From upstream, a pool `OrderedReady` with a readiness or startup probe on the
-  MinIO container:** the Operator holds that restart (`OrderedReadyWithProbe`,
-  1.3), so the policy goes into 2.2. Then do not drain or evict the tenant's nodes
-  until `RestartDone`, and if the status says `Failed`, fix the Tenant at once.
+With an Operator before `.13` (`.11`, `.12`) the re-created StatefulSet took the
+Tenant's template at once, before the check, and a pod re-created before
+`RestartDone` started on it: on a refused configuration it could not start, and
+the Operator did nothing until the Tenant changed
+([note 60](notes/60-policy-edit-of-its-own.md)). On those, change the policy in an
+edit of its own, while no other change of the pod template is pending: the policy
+first, then the image or the configuration.
 
 ## 3. Checks after the upgrade
 
@@ -414,7 +400,7 @@ kubectl -n minio-operator logs deployment/minio-operator | grep 'Sidecar image'
 kubectl -n minio-operator logs deployment/minio-operator | grep -c 'event bookmark expired'
 ```
 
-The first line names `ghcr.io/aursu/minio/operator-sidecar:v7.1.1-aursu.12`; the
+The first line names `ghcr.io/aursu/minio/operator-sidecar:v7.1.1-aursu.13`; the
 count is 0 ([note 13](notes/13-pod-informer-watchlist.md): a non-zero count means
 the Operator gets no pod events).
 
@@ -624,6 +610,22 @@ image do not change.
   check, though: change the policy in an edit of its own (2.5).
 
 From `.10` or earlier straight to `.12`: what the steps above say up to `.11`.
+
+From `.12` to `.13` ([note 61](notes/61-recreated-statefulset-keeps-pod-template.md),
+[note 62](notes/62-restart-pods-deleted-concurrently.md),
+[note 63](notes/63-release-13.md)): the CRDs, the ClusterRole and the default MinIO
+image do not change.
+
+- the sidecar image moves to the `.13` tag, patched into the running pods one pod
+  at a time: no MinIO server restarts;
+- a StatefulSet re-created for a new `podManagementPolicy` keeps the template its
+  pods run; the Tenant's image or configuration follows after the pre-pull and
+  the check. The policy no longer needs an edit of its own (2.5);
+- a restart that replaces every server at once deletes the pods concurrently:
+  the servers deleted first wait less for the last one (up to the 1-6 s the
+  deletes took one after another).
+
+From `.11` or earlier straight to `.13`: what the steps above say up to `.12`.
 
 ## MinIO aursu.14
 
