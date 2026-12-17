@@ -151,6 +151,21 @@ function wait_pod_ready() {
   die "pod $1 is not Ready"
 }
 
+# usage: wait_tenant_health <health>
+function wait_tenant_health() {
+  local health
+  for _ in $(seq 1 60); do
+    health=$(kubectl -n "$namespace" get tenant "$tenant" -o jsonpath='{.status.healthStatus}')
+    if [[ $health == "$1" ]]; then
+      echo "wait_tenant_health(): ${tenant} ${health}"
+      return 0
+    fi
+    sleep 5
+  done
+  print_tenant_diagnostics "$namespace" "$tenant_selector"
+  die "the tenant's health is ${health}, want $1"
+}
+
 # usage: wait_pods_image <image> <number of pods>
 function wait_pods_image() {
   local n
@@ -226,7 +241,9 @@ function main() {
   # serves: on the refused template it could not start.
   try kubectl -n "$namespace" delete pod "${tenant}-pool-0-0" --wait=true
   wait_pod_ready "${tenant}-pool-0-0"
-  check_tenant_status "$namespace" "$tenant"
+  # the restart stays Failed, so the tenant's state is not Initialized; its
+  # health is green again with that pod back
+  wait_tenant_health green
   echo "* Back: the configuration and the policy as before (Parallel -> OrderedReady)"
   try kubectl -n "$namespace" patch tenant "$tenant" --type=json -p "$(
     kubectl -n "$namespace" get tenant "$tenant" -o json |
