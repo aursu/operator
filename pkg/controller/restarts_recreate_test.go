@@ -23,26 +23,31 @@ import (
 	miniov2 "github.com/minio/operator/pkg/apis/minio.min.io/v2"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
 // A pool StatefulSet re-created for a new podManagementPolicy in the same
-// edit as a change of its template (fork notes 20, 58). The create path
-// writes the new template at once; the pods, kept by the orphan deletion,
-// are adopted a few seconds later. Until then syncRestarts must not decide
-// anything: it saw no pods, recorded the target as "no pod needs a
-// restart", and the next sync deleted every pod without the pre-pull and
-// the configuration check (issue #74).
+// edit as a change of its template (fork notes 20, 58, 61). The create path
+// gives it the template its pods run (recreatedTemplate); the pods, kept by
+// the orphan deletion, are adopted a few seconds later. Until then
+// syncRestarts must not decide anything: it saw no pods, recorded the target
+// as "no pod needs a restart", and the next sync deleted every pod without
+// the pre-pull and the configuration check (issue #74). After it the
+// Tenant's template comes as any change of the template: checked first, and
+// written only then, so that a pod created again meanwhile starts on the
+// template the others run.
 
 // recreatedPool is the state right after the re-creation: the new
-// StatefulSet with the template the Tenant asks for, no target annotation
+// StatefulSet with the template the pods run (old), no target annotation
 // (the create path sets none), the old revision and pods not adopted yet.
 // owner is the pods' controller: nil, or the deleted StatefulSet.
-func recreatedPool(t *testing.T, old, want corev1.PodTemplateSpec, owner *appsv1.StatefulSet) (*appsv1.StatefulSet, []runtime.Object, []*corev1.Pod) {
+func recreatedPool(t *testing.T, old corev1.PodTemplateSpec, owner *appsv1.StatefulSet) (*appsv1.StatefulSet, []runtime.Object, []*corev1.Pod) {
 	t.Helper()
-	ss := benchLive(t, want, 2)
+	ss := benchLive(t, old, 2)
 	ss.Annotations = nil
+	ss.Status.UpdateRevision = "rev1"
 	rev := benchRevision(t, ss, "rev1", old)
 	pods := []*corev1.Pod{
 		benchPod(ss, "t1-pool-0-0", "node-a", "rev1", true),
@@ -116,7 +121,7 @@ func TestRecreatedStatefulSetWaitsForAdoption(t *testing.T) {
 	}{{"no controller", nil}, {"deleted StatefulSet", deleted}} {
 		t.Run(owner.name+", configuration change", func(t *testing.T) {
 			want := benchTemplate("minio:v1", "/tmp/b")
-			ss, objs, pods := recreatedPool(t, old, want, owner.ss)
+			ss, objs, pods := recreatedPool(t, old, owner.ss)
 			b := newRestartBench(t, miniov2.HealthStatusGreen, objs...)
 			b.addPods(pods...)
 			b.sync(want)
@@ -146,7 +151,7 @@ func TestRecreatedStatefulSetWaitsForAdoption(t *testing.T) {
 		})
 		t.Run(owner.name+", image change", func(t *testing.T) {
 			want := benchTemplate("minio:v2", "/tmp/a")
-			ss, objs, pods := recreatedPool(t, old, want, owner.ss)
+			ss, objs, pods := recreatedPool(t, old, owner.ss)
 			b := newRestartBench(t, miniov2.HealthStatusGreen, objs...)
 			b.addPods(pods...)
 			b.sync(want)
@@ -171,7 +176,7 @@ func TestRecreatedStatefulSetWaitsForAdoption(t *testing.T) {
 // pod once the pods are adopted, as before.
 func TestRecreatedStatefulSetPolicyOnly(t *testing.T) {
 	tmpl := benchTemplate("minio:v1", "/tmp/a")
-	ss, objs, pods := recreatedPool(t, tmpl, tmpl, nil)
+	ss, objs, pods := recreatedPool(t, tmpl, nil)
 	b := newRestartBench(t, miniov2.HealthStatusGreen, objs...)
 	b.addPods(pods...)
 	b.sync(tmpl)
@@ -186,6 +191,72 @@ func TestRecreatedStatefulSetPolicyOnly(t *testing.T) {
 	if got := b.deleted(); len(got) != 0 {
 		t.Errorf("deleted %v, want none", got)
 	}
+}
+
+// liveKeepsTemplate fails unless the pool StatefulSet still carries tmpl and
+// no target: nothing was written.
+func (b *restartBench) liveKeepsTemplate(tmpl corev1.PodTemplateSpec, when string) {
+	b.t.Helper()
+	live, err := b.kube.AppsV1().StatefulSets("ns").Get(b.t.Context(), benchSS, metav1.GetOptions{})
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	if !equality.Semantic.DeepEqual(live.Spec.Template, tmpl) {
+		b.t.Fatalf("%s: the StatefulSet carries another template than the one its pods run", when)
+	}
+	if target := live.Annotations[miniov2.RestartTargetAnnotation]; target != "" {
+		b.t.Fatalf("%s: the StatefulSet carries the target %s", when, target)
+	}
+}
+
+// MinIO refuses the configuration of an edit that also changed the policy.
+// The re-created StatefulSet keeps the template its pods run, so a pod the
+// StatefulSet controller creates again (a drain, a deleted pod) starts like
+// the others. Before fork note 61 it carried the refused template from its
+// creation: such a pod could not start, and nothing acted on it until the
+// Tenant changed (review of #68 and #75, finding F1).
+func TestRecreatedStatefulSetRefusedKeepsTemplate(t *testing.T) {
+	old := benchTemplate("minio:v1", "/tmp/a")
+	want := benchTemplate("minio:v1", "/tmp/b")
+	ss, objs, pods := recreatedPool(t, old, nil)
+	b := newRestartBench(t, miniov2.HealthStatusGreen, objs...)
+	b.addPods(pods...)
+	b.checkExit = 2
+	b.checkMessage = `{"check":"config","result":"invalid","findings":[{"subsystem":"api","keys":["MINIO_API_REQUESTS_MAX"],"effect":"fatal"}]}`
+	b.adopt(ss, pods)
+	for i := range 3 {
+		b.sync(want)
+		if got := b.deleted(); len(got) != 0 {
+			t.Fatalf("sync %d: deleted %v for a refused configuration", i+1, got)
+		}
+	}
+	if b.phase() != miniov2.RestartPhaseFailed {
+		t.Fatalf("phase %q, want Failed: MinIO refuses the configuration", b.phase())
+	}
+	b.liveKeepsTemplate(old, "after the refusal")
+}
+
+// The tenant is not healthy when the restart is decided: the restart waits,
+// and the re-created StatefulSet keeps the template its pods run meanwhile.
+// Before fork note 61 it carried the Tenant's template, unchecked, for as
+// long as the tenant stayed unhealthy.
+func TestRecreatedStatefulSetHeldByHealth(t *testing.T) {
+	old := benchTemplate("minio:v1", "/tmp/a")
+	want := benchTemplate("minio:v1", "/tmp/b")
+	ss, objs, pods := recreatedPool(t, old, nil)
+	b := newRestartBench(t, miniov2.HealthStatusYellow, objs...)
+	b.addPods(pods...)
+	b.adopt(ss, pods)
+	for i := range 3 {
+		b.sync(want)
+		if got := b.deleted(); len(got) != 0 {
+			t.Fatalf("sync %d: deleted %v while the tenant is not healthy", i+1, got)
+		}
+	}
+	if b.phase() != miniov2.RestartPhaseBlocked {
+		t.Fatalf("phase %q, want Blocked", b.phase())
+	}
+	b.liveKeepsTemplate(old, "while the tenant is not healthy")
 }
 
 // Pods the StatefulSet controller never adopts hold nothing: another

@@ -24,7 +24,10 @@ import (
 	miniov1 "github.com/minio/operator/pkg/apis/minio.min.io/v1"
 	miniov2 "github.com/minio/operator/pkg/apis/minio.min.io/v2"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
@@ -199,6 +202,82 @@ func TestRecreateStatefulSetForPolicy(t *testing.T) {
 				if tt.wantEvent != "" {
 					t.Errorf("no event, want %s", tt.wantEvent)
 				}
+			}
+		})
+	}
+}
+
+// recreatedTemplate takes the newest revision the deleted StatefulSet left
+// behind (fork note 61): one orphaned or still controlled by a StatefulSet of
+// the same name, of the pool's selector; never another StatefulSet's.
+func TestRecreatedTemplate(t *testing.T) {
+	a := benchTemplate("minio:v1", "/tmp/a")
+	b := benchTemplate("minio:v1", "/tmp/b")
+	other := benchTemplate("minio:v9", "/tmp/z")
+	ss := benchLive(t, b, 2)
+	ss.UID = "uid-new"
+	deleted := restartSS(benchSS, "minio:v1")
+	deleted.UID = "uid-deleted"
+	stranger := restartSS(benchSS+"-x", "minio:v9")
+
+	revision := func(name string, number int64, tmpl corev1.PodTemplateSpec, owner *appsv1.StatefulSet, pool string) runtime.Object {
+		r := benchRevision(t, ss, name, tmpl)
+		r.Revision = number
+		r.OwnerReferences = nil
+		if owner != nil {
+			r.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(owner, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}
+		}
+		r.Labels = map[string]string{"v1.min.io/tenant": "t1", "v1.min.io/pool": pool}
+		return r
+	}
+	tests := []struct {
+		name      string
+		revisions []runtime.Object
+		want      *corev1.PodTemplateSpec
+		wantErr   bool
+	}{
+		{name: "no revision", want: nil},
+		{name: "only another pool's", revisions: []runtime.Object{revision("t1-pool-1-a", 4, other, nil, "pool-1")}, want: nil},
+		{
+			name: "the newest of the deleted StatefulSet",
+			revisions: []runtime.Object{
+				revision("t1-pool-0-a", 1, a, nil, "pool-0"),
+				revision("t1-pool-0-b", 3, b, deleted, "pool-0"),
+				revision("t1-pool-0-x-c", 9, other, stranger, "pool-0"),
+				revision("t1-pool-1-d", 7, other, nil, "pool-1"),
+			},
+			want: &b,
+		},
+		{
+			name: "orphaned, the older one renumbered newest",
+			revisions: []runtime.Object{
+				revision("t1-pool-0-a", 4, a, nil, "pool-0"),
+				revision("t1-pool-0-b", 3, b, nil, "pool-0"),
+			},
+			want: &a,
+		},
+		{
+			name: "the newest holds no template",
+			revisions: []runtime.Object{func() runtime.Object {
+				r := revision("t1-pool-0-a", 2, a, nil, "pool-0").(*appsv1.ControllerRevision)
+				r.Data.Raw = []byte(`{"spec":{}}`)
+				return r
+			}()},
+			wantErr: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			kube := fake.NewSimpleClientset(tt.revisions...)
+			got, err := recreatedTemplate(context.Background(), kube, ss)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("error %v, want an error: %v", err, tt.wantErr)
+			}
+			switch {
+			case tt.want == nil && got != nil:
+				t.Fatalf("got a template (image %s), want none", got.Spec.Containers[0].Image)
+			case tt.want != nil && (got == nil || !equality.Semantic.DeepEqual(*got, *tt.want)):
+				t.Fatalf("got %v, want the template with %v", got, tt.want.Spec.Containers[0].Env)
 			}
 		})
 	}
