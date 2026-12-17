@@ -16,11 +16,13 @@
 # A new podManagementPolicy re-creates the pools' StatefulSets (fork note 20):
 # on a tenant of two pools the pods stay and MinIO is not restarted; a
 # StatefulSet deleted by hand with --cascade=orphan comes back without a MinIO
-# restart; a policy change made together with an image change converges: the
-# StatefulSets are re-created with the new template, the restart waits until
-# they have adopted their pods and then pre-pulls the image before it patches
-# the pods (fork note 58), and both pools end on the new image. This script
-# requires: kubectl, kind, jq.
+# restart; a policy change made together with a configuration MinIO refuses
+# leaves the StatefulSets on the template their pods run, so a pod deleted
+# meanwhile comes back and serves (fork note 61); a policy change made together
+# with an image change converges: the StatefulSets are re-created with the
+# template their pods run, the restart waits until they have adopted their
+# pods and then pre-pulls the image before it patches the pods (fork note 58),
+# and both pools end on the new image. This script requires: kubectl, kind, jq.
 
 SCRIPT_DIR=$(dirname "$0")
 export SCRIPT_DIR
@@ -115,6 +117,40 @@ function expect_same_pods() {
   echo "same pods, same restart counts, no MinIO restart"
 }
 
+# the update revision of each StatefulSet, one line each
+function sts_revisions() {
+  kubectl -n "$namespace" get statefulsets -l "$tenant_selector" -o \
+    jsonpath='{range .items[*]}{.metadata.name}={.status.updateRevision}{"\n"}{end}' | sort
+}
+
+# usage: wait_restart_phase <phase> [message part]
+function wait_restart_phase() {
+  local status
+  for _ in $(seq 1 150); do
+    status=$(kubectl -n "$namespace" get tenant "$tenant" -o json | jq -c '.status.restart // {}')
+    if [[ $(jq -r .phase <<<"$status") == "$1" && $(jq -r '.message // ""' <<<"$status") == *"${2:-}"* ]]; then
+      echo "restart: $status"
+      return 0
+    fi
+    sleep 2
+  done
+  print_tenant_diagnostics "$namespace" "$tenant_selector"
+  die "the restart did not reach $1 ${2:-}: $status"
+}
+
+# usage: wait_pod_ready <pod>
+function wait_pod_ready() {
+  for _ in $(seq 1 60); do
+    if [[ $(kubectl -n "$namespace" get pod "$1" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null) == True ]]; then
+      echo "wait_pod_ready(): $1 Ready"
+      return 0
+    fi
+    sleep 5
+  done
+  kubectl -n "$namespace" describe pod "$1" || true
+  die "pod $1 is not Ready"
+}
+
 # usage: wait_pods_image <image> <number of pods>
 function wait_pods_image() {
   local n
@@ -134,7 +170,7 @@ function wait_pods_image() {
 }
 
 function main() {
-  local before restarts target
+  local before restarts revisions target
 
   if [[ ${TEST_MINIO_TAG} != "${same_image_tag}" ]]; then
     die "TEST_MINIO_TAG is ${TEST_MINIO_TAG}: set same_image to its digest"
@@ -168,6 +204,39 @@ function main() {
   restarts=$(operator_restarts)
   try kubectl -n "$namespace" delete statefulset "${tenant}-pool-1" --cascade=orphan
   wait_policies OrderedReady 2
+  expect_same_pods "$before" "$restarts"
+  check_tenant_status "$namespace" "$tenant"
+
+  echo "* Policy and a configuration MinIO refuses in one edit: OrderedReady -> Parallel"
+  revisions=$(sts_revisions)
+  try kubectl -n "$namespace" patch tenant "$tenant" --type=json -p "$(
+    kubectl -n "$namespace" get tenant "$tenant" -o json |
+      jq -c '[{op: "add", path: "/spec/podManagementPolicy", value: "Parallel"},
+        {op: "add", path: "/spec/env", value: ((.spec.env // []) + [{name: "MINIO_API_REQUESTS_MAX", value: "notanumber"}])}]'
+  )"
+  wait_policies Parallel 2
+  wait_restart_phase Failed MINIO_API_REQUESTS_MAX
+  # The re-created StatefulSets kept the template their pods run (fork note
+  # 61), not the refused one: same update revisions as before the edit.
+  if [[ $(sts_revisions) != "$revisions" ]]; then
+    diff <(echo "$revisions") <(sts_revisions) || true
+    die "a re-created StatefulSet carries another template than its pods"
+  fi
+  # A pod deleted meanwhile (a drain) comes back from the StatefulSet and
+  # serves: on the refused template it could not start.
+  try kubectl -n "$namespace" delete pod "${tenant}-pool-0-0" --wait=true
+  wait_pod_ready "${tenant}-pool-0-0"
+  check_tenant_status "$namespace" "$tenant"
+  echo "* Back: the configuration and the policy as before (Parallel -> OrderedReady)"
+  try kubectl -n "$namespace" patch tenant "$tenant" --type=json -p "$(
+    kubectl -n "$namespace" get tenant "$tenant" -o json |
+      jq -c '[{op: "add", path: "/spec/podManagementPolicy", value: "OrderedReady"},
+        {op: "replace", path: "/spec/env", value: [.spec.env[] | select(.name != "MINIO_API_REQUESTS_MAX")]}]'
+  )"
+  wait_policies OrderedReady 2
+  before=$(pods_state_of 8)
+  restarts=$(operator_restarts)
+  wait_restart_phase Done
   expect_same_pods "$before" "$restarts"
   check_tenant_status "$namespace" "$tenant"
 
