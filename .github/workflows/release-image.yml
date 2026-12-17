@@ -2,12 +2,14 @@ name: Release images
 
 # Builds Dockerfile.release (targets operator and sidecar), checks the
 # version stamp and, for a release tag, publishes both images - only once
-# both are built and checked. fork/notes/02-release-images.md,
-# fork/notes/09-release-publish-after-both.md.
+# both are built and checked, then creates the GitHub Release
+# (github-release.yml). fork/notes/02-release-images.md,
+# fork/notes/09-release-publish-after-both.md, fork/notes/64-github-releases.md.
 #
 #   tag v<upstream version>-aursu.<N> -> build, check (both), then push
 #                                        ghcr.io/aursu/minio/operator:<tag>
-#                                        ghcr.io/aursu/minio/operator-sidecar:<tag>
+#                                        ghcr.io/aursu/minio/operator-sidecar:<tag>,
+#                                        then the GitHub Release
 #   pull request touching the images  -> build and check only
 on:
   push:
@@ -103,6 +105,13 @@ jobs:
           if [[ -n $others ]]; then
             echo "::error::other releases than $RELEASE in helm/ or resources/:"
             echo "$others"
+            failed=1
+          fi
+          # The GitHub Release text (fork/releases/README.md): checked here,
+          # before anything is published, not after the images are out.
+          text="fork/releases/$RELEASE.md"
+          if [[ ! -s $text ]] || [[ -z $(head -n 1 "$text") ]]; then
+            echo "::error file=$text::no release text, or its summary line is empty"
             failed=1
           fi
           exit "$failed"
@@ -206,3 +215,15 @@ jobs:
             docker push "$image:$RELEASE"
             docker buildx imagetools inspect "$image:$RELEASE" --format '{{json .Manifest.Digest}}'
           done
+
+  # The Release page entry for the published tag (github-release.yml).
+  github-release:
+    name: GitHub Release
+    needs: publish
+    if: github.ref_type == 'tag'
+    permissions:
+      contents: write # create the GitHub Release
+    uses: ./.github/workflows/github-release.yml
+    with:
+      tag: ${{ github.ref_name }}
+      latest: true

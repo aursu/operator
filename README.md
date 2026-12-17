@@ -2,7 +2,7 @@
 
 > **This is [aursu/operator](https://github.com/aursu/operator), a maintained fork of the
 > archived MinIO Operator.** Releases are the tags `v7.1.1-aursu.<N>`
-> ([tags](https://github.com/aursu/operator/tags)); images
+> ([Releases](https://github.com/aursu/operator/releases)); images
 > `ghcr.io/aursu/minio/operator` and `ghcr.io/aursu/minio/operator-sidecar`; the charts are
 > installed from this repository, not from a Helm repository.
 > Install: [fork/install.md](fork/install.md). Upgrade from the upstream Operator or an

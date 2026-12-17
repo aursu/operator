@@ -26,7 +26,10 @@ A release `v7.1.1-aursu.<N>` is a pull request, then a tag; the tag starts
    `resources/base/deployment.yaml` (`image`), and the release named in
    [`install.md`](install.md). With a new server release, also the default
    MinIO image: `pkg/apis/minio.min.io/v2/constants.go`,
-   `helm/tenant/values.yaml` and the tenant example (note 11).
+   `helm/tenant/values.yaml` and the tenant example (note 11). And the text
+   of the GitHub Release, `fork/releases/v7.1.1-aursu.<N>.md`
+   ([`releases/README.md`](releases/README.md), note 64): without it the tag
+   publishes nothing.
 2. **Base images, re-pinned in the same pull request:** the `9-ubi-micro`
    pin in `Dockerfile.release` set to the digest the tag names now
    (`docker buildx imagetools inspect quay.io/rockylinux/rockylinux:9-ubi-micro`).
@@ -39,7 +42,8 @@ A release `v7.1.1-aursu.<N>` is a pull request, then a tag; the tag starts
    step 1 names another release (note 16).
 4. **After the tag:** "Release images" is green; both images are published
    or neither (note 09). The digest of each image in the registry is the one
-   the run printed at push.
+   the run printed at push. The run then creates the GitHub Release, marked
+   latest (note 64).
 
 ## Notes
 
@@ -108,3 +112,4 @@ A release `v7.1.1-aursu.<N>` is a pull request, then a tag; the tag starts
 | 61 | [a re-created StatefulSet keeps the template its pods run](notes/61-recreated-statefulset-keeps-pod-template.md) |
 | 62 | [the pods of an all-at-once restart are deleted concurrently](notes/62-restart-pods-deleted-concurrently.md) |
 | 63 | [release v7.1.1-aursu.13: the re-created StatefulSet's template, concurrent deletes](notes/63-release-13.md) |
+| 64 | [GitHub Releases for the release tags](notes/64-github-releases.md) |

@@ -1,0 +1,125 @@
+name: GitHub Release
+
+# Creates the GitHub Release of a published release tag v<x.y.z>-aursu.<N>:
+# title "<tag> — <summary>", text from fork/releases/<tag>.md (summary line,
+# then the text), then both images with the digests the registry serves.
+# Called by release-image.yml after both images are published; run by hand
+# to create, or with "update" to rewrite, the Release of an older tag.
+# fork/notes/64-github-releases.md, fork/releases/README.md.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag, v<x.y.z>-aursu.<N>
+        required: true
+        type: string
+      latest:
+        description: Mark it as the latest release
+        required: false
+        type: boolean
+        default: true
+      update:
+        description: Rewrite the title and text of an existing Release
+        required: false
+        type: boolean
+        default: false
+
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag, v<x.y.z>-aursu.<N>
+        required: true
+        type: string
+      latest:
+        description: Mark it as the latest release
+        required: false
+        type: boolean
+        default: false
+      update:
+        description: Rewrite the title and text of an existing Release
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Create the GitHub Release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # create the GitHub Release
+    steps:
+      # The triggering ref: the tag's commit when called for a tag push,
+      # the default branch when run by hand. fork/releases/ is read from it.
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Release text
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+-aursu\.[0-9]+$ ]] ||
+            { echo "::error::tag $TAG is not v<major>.<minor>.<patch>-aursu.<N>"; exit 1; }
+          # The tag must exist and be annotated, as a release tag is.
+          git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
+          [[ $(git cat-file -t "$TAG") == tag ]] ||
+            { echo "::error::$TAG is not an annotated tag"; exit 1; }
+          text="fork/releases/$TAG.md"
+          [[ -f $text ]] || { echo "::error::no release text $text"; exit 1; }
+          summary="$(head -n 1 "$text")"
+          [[ -n $summary ]] || { echo "::error::$text: empty summary line"; exit 1; }
+          echo "$TAG — $summary" >"$RUNNER_TEMP/title"
+          # A Release names only images that are there.
+          images=()
+          for image in ghcr.io/aursu/minio/operator ghcr.io/aursu/minio/operator-sidecar; do
+            digest="$(docker buildx imagetools inspect "$image:$TAG" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+            [[ $digest == sha256:* ]] || { echo "::error::no image $image:$TAG"; exit 1; }
+            images+=("$image:$TAG@$digest")
+          done
+          {
+            tail -n +2 "$text" | sed '/./,$!d'
+            echo
+            echo "---"
+            echo
+            echo "**Images** (linux/amd64):"
+            echo
+            for ref in "${images[@]}"; do
+              echo "- \`${ref%@*}\`, digest \`${ref#*@}\`"
+            done
+            echo
+            echo "Install: [fork/install.md](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/fork/install.md)."
+            echo "Upgrade from the upstream Operator or an earlier release: [fork/upgrade.md](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/fork/upgrade.md)."
+            echo "What each change did and why: [fork/notes/](https://github.com/$GITHUB_REPOSITORY/tree/$TAG/fork/notes)."
+          } >"$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/title" "$RUNNER_TEMP/notes.md"
+
+      - name: Create
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          LATEST: ${{ inputs.latest }}
+          UPDATE: ${{ inputs.update }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            if [[ $UPDATE != true ]]; then
+              echo "::notice::the GitHub Release $TAG exists; left as it is (update not set)"
+              exit 0
+            fi
+            latest=()
+            [[ $LATEST == true ]] && latest=(--latest)
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --title "$(cat "$RUNNER_TEMP/title")" \
+              --notes-file "$RUNNER_TEMP/notes.md" "${latest[@]}"
+            exit 0
+          fi
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "$(cat "$RUNNER_TEMP/title")" \
+            --notes-file "$RUNNER_TEMP/notes.md" \
+            --latest="$LATEST"
