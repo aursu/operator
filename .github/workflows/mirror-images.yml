@@ -1,0 +1,74 @@
+name: Mirror images
+
+# Copies the Docker Hub images the CI needs to ghcr.io/aursu/mirror/<path>,
+# digest unchanged (.github/mirror-images.txt, fork note 67). The CI pulls
+# them from there: GitHub's runners share their addresses, and Docker Hub
+# limits or refuses anonymous pulls from them.
+#
+# Runs by hand, and on a push that changes the list. A copy that is already
+# in the mirror is copied again; the registry keeps the blobs it has.
+on:
+  workflow_dispatch:
+
+  push:
+    paths:
+      - .github/mirror-images.txt
+      - .github/workflows/mirror-images.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    name: Copy to ghcr.io/aursu/mirror
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write # push to ghcr.io/aursu/mirror/*
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      # crane copies an image index with all its platforms and keeps its digest.
+      - name: Install crane
+        shell: bash
+        run: go install github.com/google/go-containerregistry/cmd/crane@v0.22.1
+
+      - name: Log in to ghcr.io
+        shell: bash
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: crane auth login ghcr.io -u "${{ github.actor }}" --password-stdin <<<"$TOKEN"
+
+      # Each line is <path>:<tag>@<digest>. The copy is checked by the digest
+      # the mirror serves for the tag.
+      - name: Copy
+        shell: bash
+        run: |
+          set -euo pipefail
+          failed=0
+          while read -r line; do
+            [[ -z $line || $line == \#* ]] && continue
+            [[ $line =~ ^([a-z0-9._/-]+):([A-Za-z0-9._-]+)@(sha256:[0-9a-f]{64})$ ]] ||
+              { echo "::error::not <path>:<tag>@<digest>: $line"; failed=1; continue; }
+            path="${BASH_REMATCH[1]}" tag="${BASH_REMATCH[2]}" digest="${BASH_REMATCH[3]}"
+            target="ghcr.io/aursu/mirror/$path:$tag"
+            echo "docker.io/$path@$digest -> $target"
+            if ! crane copy "docker.io/$path@$digest" "$target"; then
+              echo "::error::copy failed: $line"; failed=1; continue
+            fi
+            served="$(crane digest "$target")"
+            [[ $served == "$digest" ]] ||
+              { echo "::error::$target is $served, expected $digest"; failed=1; }
+          done <.github/mirror-images.txt
+          exit "$failed"
