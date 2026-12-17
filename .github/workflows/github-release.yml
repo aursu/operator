@@ -81,6 +81,15 @@ jobs:
             [[ $digest == sha256:* ]] || { echo "::error::no image $image:$TAG"; exit 1; }
             images+=("$image:$TAG@$digest")
           done
+          # A link to a path of the tag, only if the tag has it: install.md
+          # and upgrade.md came after the first releases.
+          link() { # <label> <path> <blob|tree>
+            local shown=$2
+            [[ $3 == tree ]] && shown+=/
+            if git cat-file -e "$TAG:$2" 2>/dev/null; then
+              echo "$1 [$shown](https://github.com/$GITHUB_REPOSITORY/$3/$TAG/$2)."
+            fi
+          }
           {
             tail -n +2 "$text" | sed '/./,$!d'
             echo
@@ -92,9 +101,9 @@ jobs:
               echo "- \`${ref%@*}\`, digest \`${ref#*@}\`"
             done
             echo
-            echo "Install: [fork/install.md](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/fork/install.md)."
-            echo "Upgrade from the upstream Operator or an earlier release: [fork/upgrade.md](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/fork/upgrade.md)."
-            echo "What each change did and why: [fork/notes/](https://github.com/$GITHUB_REPOSITORY/tree/$TAG/fork/notes)."
+            link "Install:" fork/install.md blob
+            link "Upgrade from the upstream Operator or an earlier release:" fork/upgrade.md blob
+            link "What each change did and why:" fork/notes tree
           } >"$RUNNER_TEMP/notes.md"
           cat "$RUNNER_TEMP/title" "$RUNNER_TEMP/notes.md"
 

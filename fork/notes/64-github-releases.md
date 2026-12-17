@@ -17,7 +17,8 @@ aursu/minio has had Releases since its note 56 (2026-11-29).
     the summary, then the text);
   - then both images with the digest the registry serves for each
     (`docker buildx imagetools inspect`), and links to `install.md`,
-    `upgrade.md` and `notes/` at that tag;
+    `upgrade.md` and `notes/` at that tag, each only if the tag has that
+    path: `install.md` came in `.4`, `upgrade.md` in `.5`;
   - it refuses a tag that is not annotated, a missing text, and a tag whose
     images are not in the registry, so a Release never names an image that
     is not there;
@@ -73,6 +74,13 @@ run by hand, which reads the texts from `master`.
   a clone with every tag (`git fetch` and `docker buildx` stubbed): each of
   `.1` … `.13` gives its title and text with both image lines; a lightweight
   tag, an annotated tag without a text and `v7.1.1` are refused (15 of 15).
-- After merge: "GitHub Release" run by hand for `.1` … `.12` with
-  `latest: false`, then `.13` with `latest: true`, in that order. The next
-  tag exercises the called path.
+- After merge (#80), the hand run for `.1` created its Release with links to
+  `fork/install.md` and `fork/upgrade.md`, which `.1` does not have: 404.
+  The links were written for every tag without a check. Now each link is
+  written only if `git cat-file -e <tag>:<path>` finds the path; the step
+  run again against every tag: `.1` and `.3` link only `notes/`, `.4` also
+  `install.md`, `.5` … `.13` all three, and every linked path exists at its
+  tag.
+- Then: `.1` run again with `update: true`, `.3` … `.12` with
+  `latest: false`, `.13` with `latest: true`, in that order. The next tag
+  exercises the called path.
