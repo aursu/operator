@@ -88,6 +88,8 @@ The comment of `pool-recreate.go` now says what each restart mode does.
   wait is the part that matters, and it is enough on its own. Rejected.
 - **Tell the guide to change the policy as its own step.** The code must be
   safe for any edit the Tenant accepts. Rejected; `upgrade.md` unchanged.
+  **Corrected 2026-12-17:** the guide does so now, until the code is safe
+  ([note 60](60-policy-edit-of-its-own.md)).
 - **Wait on the StatefulSet's status** (`status.replicas` equal to
   `spec.replicas`). A pod missing for another reason (deleted and not created
   again yet) would hold the restart, and an unrelated count could match before
@@ -101,6 +103,15 @@ pre-pull, the check: seconds to a minute) comes back on the new template before
 the check. It is two coincidences (a pod dying while the policy and the
 template change together) and the restart that follows brings every pod to the
 same target. It is below the bar.
+
+**Corrected 2026-12-17** ([note 60](60-policy-edit-of-its-own.md)): the window
+is not bounded by seconds to a minute, and the restart does not always follow.
+The template stays unwritten while the check refuses, cannot run, or the
+pre-pull cannot finish, and while a blocker holds. A pod that comes back in that
+window on a refused template is left as it is (the refused target returns
+early); one that comes back on a template not yet checked keeps the tenant
+yellow, and the restart stays `Blocked` (`TenantNotHealthy`). Both end only with
+a Tenant edit. Unit probes confirmed all three cases.
 
 Finding 1 of issue #74 (deleted pods kept until their grace period ends) is not
 explained by the Operator's code. The data for it is asked for in the issue.

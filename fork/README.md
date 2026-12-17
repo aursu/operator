@@ -104,3 +104,4 @@ A release `v7.1.1-aursu.<N>` is a pull request, then a tag; the tag starts
 | 57 | [default MinIO image aursu.16](notes/57-default-minio-aursu16.md) |
 | 58 | [a re-created StatefulSet's pods are adopted before the restart is decided](notes/58-recreated-statefulset-adoption.md) |
 | 59 | [release v7.1.1-aursu.12: the #74 fix alone](notes/59-release-12.md) |
+| 60 | [`podManagementPolicy` in an edit of its own](notes/60-policy-edit-of-its-own.md) |
