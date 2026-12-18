@@ -1,7 +1,7 @@
 # Upgrading a cluster from the upstream Operator
 
 How to replace a running upstream MinIO Operator (`v6.0.x`, `v7.0.x`, `v7.1.x`)
-with this fork's `v7.1.1-aursu.13` on a cluster that already has tenants, and how to
+with this fork's `v7.1.1-aursu.14` on a cluster that already has tenants, and how to
 move the tenants to the fork's MinIO image in the same step. Upgrading from an
 earlier release of this fork is at the end. A new installation, the Argo CD
 Application, and how a tenant behaves when its servers restart are in
@@ -50,8 +50,12 @@ configuration (step 2.2 below) now gets the pre-pull and the configuration check
 before its servers restart.
 `v7.1.1-aursu.13` keeps that default image. A StatefulSet re-created for a new
 `podManagementPolicy` keeps the template its pods run until the new one is pulled
-and checked, and an all-at-once restart deletes its pods concurrently. Upgrading
-from `.7` … `.12` is at the end.
+and checked, and an all-at-once restart deletes its pods concurrently.
+`v7.1.1-aursu.14` is the code of `.13` with a new default MinIO image,
+`RELEASE.2026-12-17T22-36-52Z.aursu.17`, a security release that refuses an
+`x-amz-*` request header its signature does not cover: read "MinIO aursu.17" at
+the end if a proxy in front of a tenant adds such headers. Upgrading from `.7` …
+`.13` is at the end.
 
 ## What changes for a tenant
 
@@ -286,7 +290,7 @@ For each tenant, in Git with Argo CD:
   install has [note 20](notes/20-pool-statefulset-recreate.md) (1.3): the Operator
   re-creates the StatefulSets with the new policy and keeps the pods (2.5);
 - set `spec.image` to the fork's MinIO, e.g.
-  `ghcr.io/aursu/minio:RELEASE.2026-12-14T23-54-00Z.aursu.16`, and `spec.kes.image`
+  `ghcr.io/aursu/minio:RELEASE.2026-12-17T22-36-52Z.aursu.17`, and `spec.kes.image`
   to `quay.io/minio/kes:2025-03-12T09-35-18Z` if the tenant has KES.
 
 The running servers do not see any of it: they keep the environment and the
@@ -298,7 +302,7 @@ binary they started with.
 repository:
 
 ```sh
-git clone --depth 1 --branch v7.1.1-aursu.13 https://github.com/aursu/operator
+git clone --depth 1 --branch v7.1.1-aursu.14 https://github.com/aursu/operator
 helm upgrade <release> operator/helm/operator -n minio-operator -f <your values>
 ```
 
@@ -309,13 +313,13 @@ restores the replica count and updates the CRDs (the chart renders them).
 **Argo CD** with the Helm chart: point the Application at this repository
 ([install.md](install.md), "The Application"): `repoURL:
 https://github.com/aursu/operator`, `path: helm/operator`, `targetRevision:
-v7.1.1-aursu.13`, `helm.releaseName` the existing release, then turn automated sync
+v7.1.1-aursu.14`, `helm.releaseName` the existing release, then turn automated sync
 back on (or sync).
 
 **Kustomize:**
 
 ```sh
-kubectl apply --server-side -k 'github.com/aursu/operator/resources?ref=v7.1.1-aursu.13'
+kubectl apply --server-side -k 'github.com/aursu/operator/resources?ref=v7.1.1-aursu.14'
 ```
 
 The fork's `resources/` keeps upstream's names (namespace `minio-operator`,
@@ -400,7 +404,7 @@ kubectl -n minio-operator logs deployment/minio-operator | grep 'Sidecar image'
 kubectl -n minio-operator logs deployment/minio-operator | grep -c 'event bookmark expired'
 ```
 
-The first line names `ghcr.io/aursu/minio/operator-sidecar:v7.1.1-aursu.13`; the
+The first line names `ghcr.io/aursu/minio/operator-sidecar:v7.1.1-aursu.14`; the
 count is 0 ([note 13](notes/13-pod-informer-watchlist.md): a non-zero count means
 the Operator gets no pod events).
 
@@ -627,6 +631,20 @@ image do not change.
 
 From `.11` or earlier straight to `.13`: what the steps above say up to `.12`.
 
+From `.13` to `.14` ([note 65](notes/65-default-minio-aursu17.md)): the
+Operator's code is that of `.13`; the CRDs and the ClusterRole do not change.
+
+- the sidecar image moves to the `.14` tag, patched into the running pods one pod
+  at a time: no MinIO server restarts;
+- a tenant without `spec.image` moves to `.14`'s default MinIO image, aursu.17:
+  pulled first, checked, then patched into every pod at once, only the `minio`
+  containers restarting. Set `spec.image` first if it should not, and read "MinIO
+  aursu.17" below first.
+
+From `.12` or earlier straight to `.14`: what the steps above say up to `.13`,
+with aursu.17 as the default MinIO image where they say aursu.16, aursu.15 or
+aursu.14.
+
 ## MinIO aursu.14
 
 `.9`'s default MinIO image, `RELEASE.2026-12-11T23-52-10Z.aursu.14`, is a security
@@ -760,3 +778,38 @@ What concerns the tenant's configuration, and so this Operator:
   Operator refuses a tenant without a root user and password and gives them to
   the servers through `config.env`. A missing `/run/secrets/access_key` in the pod
   is not an error then.
+
+## MinIO aursu.17
+
+`.14`'s default MinIO image, `RELEASE.2026-12-17T22-36-52Z.aursu.17`, is aursu.16
+with one security fix (CVE-2026-97731, CVE-2026-122267). The holder of a
+presigned upload URL, or of a request signed in its `Authorization` header and
+captured once, could add an `x-amz-copy-source` header that the signature did not
+cover and have the server copy any object the signer can read into the upload key
+([release
+notes](https://github.com/aursu/minio/blob/master/fork/releases/aursu.17.md)).
+Every tenant should run it, above all one that hands out presigned upload URLs. A
+tenant that moves to it from aursu.15 or earlier needs what "MinIO aursu.16" and
+the sections above it say.
+
+What concerns the tenant and what stands in front of it:
+
+- **Headers a proxy adds.** A request whose Signature V4 does not cover one of its
+  `x-amz-*` headers is now refused with 400 `AccessDenied` ("There were headers
+  present in the request which were not signed"): presigned URLs, header
+  signatures and streaming uploads alike. `x-amz-content-sha256` is exempt.
+  minio-go (`mc`, the console, this Operator) and botocore (boto3, aws-cli) sign
+  every `x-amz-*` header they send. An ingress, proxy or CDN that adds an
+  `x-amz-*` header after the client signed the request (CloudFront adds
+  `X-Amz-Cf-Id`) makes every such request fail: remove the header there, before
+  it reaches the tenant's Service.
+- **Objects copied through the hole stay where they were copied.** If presigned
+  upload URLs went to people who should not read other objects, look in the
+  access or audit logs for `PUT` requests that carry `x-amz-copy-source` and were
+  authorized by a presigned URL (`X-Amz-Signature` in the query) or by a
+  signature whose `SignedHeaders` does not name `x-amz-copy-source`.
+- **The Operator** talks to the tenant through minio-go and madmin-go, which sign
+  every `x-amz-*` header; the Kind suite runs on aursu.17. Nothing to change in
+  the Tenant.
+- **The bundled `mc`** is aursu.9: `mc admin user svcacct add --policy` accepts a
+  policy that names `s3:ForceDeleteObject`, the permission aursu.16 added.
