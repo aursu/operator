@@ -114,3 +114,4 @@ A release `v7.1.1-aursu.<N>` is a pull request, then a tag; the tag starts
 | 63 | [release v7.1.1-aursu.13: the re-created StatefulSet's template, concurrent deletes](notes/63-release-13.md) |
 | 64 | [GitHub Releases for the release tags](notes/64-github-releases.md) |
 | 65 | [default MinIO image aursu.17](notes/65-default-minio-aursu17.md) |
+| 66 | [default MinIO image aursu.18, default KES image from the KES fork](notes/66-default-minio-aursu18-kes-fork.md) |

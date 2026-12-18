@@ -146,7 +146,7 @@ const MinIOVolumeSubPath = ""
 // release of the aursu/minio server fork. Upstream's images are no longer served
 // (quay.io/minio/minio answers 401, docker.io/minio/minio is denied). Raised by hand
 // when the server fork releases; TENANT_MINIO_IMAGE overrides it.
-const DefaultMinIOImage = "ghcr.io/aursu/minio:RELEASE.2026-12-17T22-36-52Z.aursu.17"
+const DefaultMinIOImage = "ghcr.io/aursu/minio:RELEASE.2026-12-18T14-49-06Z.aursu.18"
 
 // MinIOHLSvcNameSuffix specifies the suffix added to Tenant name to create a headless service
 const MinIOHLSvcNameSuffix = "-hl"
@@ -179,10 +179,10 @@ const ConsoleAdminPolicyName = "consoleAdmin"
 
 // KES Related Constants
 
-// DefaultKESImage specifies the KES image of a Tenant that names none. There is no KES
-// fork: this is upstream's last release, from quay.io, which still serves it
-// (docker.io/minio/kes is denied). TENANT_KES_IMAGE overrides it.
-const DefaultKESImage = "quay.io/minio/kes:2025-03-12T09-35-18Z"
+// DefaultKESImage specifies the KES image of a Tenant that names none: the KES
+// fork's release (aursu/minio-kes), upstream's last release rebuilt with a
+// current Go. TENANT_KES_IMAGE overrides it.
+const DefaultKESImage = "ghcr.io/aursu/kes:2025-03-12T09-35-18Z.aursu.1"
 
 // KESInstanceLabel is applied to the KES pods of a Tenant cluster
 const KESInstanceLabel = "v1.min.io/kes"

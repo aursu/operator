@@ -2,7 +2,7 @@
 
 How to install a release of this fork, `v7.1.1-aursu.<N>`, with Argo CD, what to
 expect when it replaces an upstream MinIO Operator, and how tenants behave when their
-servers restart. Written for `v7.1.1-aursu.14`. For a later release, change the tag;
+servers restart. Written for `v7.1.1-aursu.15`. For a later release, change the tag;
 the chart follows it.
 
 ## What gets installed
@@ -10,12 +10,13 @@ the chart follows it.
 | Part | Source |
 |---|---|
 | Chart | `helm/operator` in this repository, at the release tag. Charts are not published to a Helm or OCI registry yet: install from git. |
-| Operator image | `ghcr.io/aursu/minio/operator:v7.1.1-aursu.14` |
-| Sidecar image (init container and sidecar of every tenant pod) | `ghcr.io/aursu/minio/operator-sidecar:v7.1.1-aursu.14`. The Operator picks it from its own release tag ([note 11](notes/11-default-images.md)); `operator.sidecarImage` is empty by default. |
-| Default MinIO image for new tenants | `ghcr.io/aursu/minio:RELEASE.2026-12-17T22-36-52Z.aursu.17` |
+| Operator image | `ghcr.io/aursu/minio/operator:v7.1.1-aursu.15` |
+| Sidecar image (init container and sidecar of every tenant pod) | `ghcr.io/aursu/minio/operator-sidecar:v7.1.1-aursu.15`. The Operator picks it from its own release tag ([note 11](notes/11-default-images.md)); `operator.sidecarImage` is empty by default. |
+| Default MinIO image for new tenants | `ghcr.io/aursu/minio:RELEASE.2026-12-18T14-49-06Z.aursu.18` |
+| Default KES image (`spec.kes` without `image`) | `ghcr.io/aursu/kes:2025-03-12T09-35-18Z.aursu.1`, from the KES fork, aursu/minio-kes |
 | CRDs | `Tenant` and `PolicyBinding`, rendered by the chart (`operator.installCRDs: true`) |
 
-The repository and all three images are public: Argo CD needs no repository
+The repository and all four images are public: Argo CD needs no repository
 credentials and the nodes need no image pull secret. The images are built for
 `linux/amd64` only. A release publishes both Operator images under its tag or
 neither ([note 09](notes/09-release-publish-after-both.md)); their digests:
@@ -47,7 +48,7 @@ spec:
   source:
     repoURL: https://github.com/aursu/operator
     path: helm/operator
-    targetRevision: v7.1.1-aursu.14
+    targetRevision: v7.1.1-aursu.15
     helm:
       # Must equal the release name of an existing installation; see below.
       releaseName: operator
@@ -103,7 +104,7 @@ kubectl -n minio-operator logs deployment/minio-operator | grep 'Sidecar image'
 The log line must read:
 
 ```
-Sidecar image for tenant pods: ghcr.io/aursu/minio/operator-sidecar:v7.1.1-aursu.14 (from operator release v7.1.1-aursu.14)
+Sidecar image for tenant pods: ghcr.io/aursu/minio/operator-sidecar:v7.1.1-aursu.15 (from operator release v7.1.1-aursu.15)
 ```
 
 Then, for each tenant, every pod runs the sidecar of the release:

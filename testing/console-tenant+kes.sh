@@ -97,8 +97,8 @@ function test_kes_tenant() {
   sed -i -e 's/ROLE_ID/'"$ROLE_ID"'/g' "${SCRIPT_DIR}/kes-config.yaml"
   sed -i -e 's/SECRET_ID/'"$SECRET_ID"'/g' "${SCRIPT_DIR}/kes-config.yaml"
   cp "${SCRIPT_DIR}/kes-config.yaml" "${SCRIPT_DIR}/../examples/kustomization/tenant-kes-encryption/kes-configuration-secret.yaml"
-  # docker.io/minio/kes is denied; quay.io still serves the same tag.
-  yq e -i '.spec.kes.image = "quay.io/minio/kes:2025-03-12T09-35-18Z"' "${SCRIPT_DIR}/../examples/kustomization/tenant-kes-encryption/tenant.yaml"
+  # The KES fork's release, the Operator's default KES image.
+  yq e -i '.spec.kes.image = "ghcr.io/aursu/kes:2025-03-12T09-35-18Z.aursu.1"' "${SCRIPT_DIR}/../examples/kustomization/tenant-kes-encryption/tenant.yaml"
   apply_with_test_images "${SCRIPT_DIR}/../examples/kustomization/tenant-kes-encryption"
 
   echo "Check Tenant Status in tenant-kms-encrypted namespace for myminio:"

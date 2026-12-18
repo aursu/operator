@@ -54,8 +54,12 @@ and checked, and an all-at-once restart deletes its pods concurrently.
 `v7.1.1-aursu.14` is the code of `.13` with a new default MinIO image,
 `RELEASE.2026-12-17T22-36-52Z.aursu.17`, a security release that refuses an
 `x-amz-*` request header its signature does not cover: read "MinIO aursu.17" at
-the end if a proxy in front of a tenant adds such headers. Upgrading from `.7` …
-`.13` is at the end.
+the end if a proxy in front of a tenant adds such headers.
+`v7.1.1-aursu.15` is the code of `.14` with a new default MinIO image,
+`RELEASE.2026-12-18T14-49-06Z.aursu.18`, a security release (any user could act as
+root through a presigned Signature V2 URL), and the KES fork's image as the
+default KES image: read "MinIO aursu.18" at the end. Upgrading from `.7` … `.14`
+is at the end.
 
 ## What changes for a tenant
 
@@ -215,9 +219,11 @@ image keeps running from the nodes' image cache, but a pod that has to pull it
 again (a new node, `imagePullPolicy: Always`, an evicted image) stays in
 `ImagePullBackOff`. The Operator upgrade replaces every pod, and with
 `imagePullPolicy: Always` each of them pulls. Move such tenants to the fork's MinIO,
-`ghcr.io/aursu/minio:<release>`, in the same change (step 2.2). KES:
-`quay.io/minio/kes:2025-03-12T09-35-18Z` is still served and is the fork's default
-([note 11](notes/11-default-images.md)); `docker.io/minio/kes` is not.
+`ghcr.io/aursu/minio:<release>`, in the same change (step 2.2). KES: the fork's
+default is `ghcr.io/aursu/kes:2025-03-12T09-35-18Z.aursu.1`, upstream's last
+release rebuilt by the KES fork ([note 11](notes/11-default-images.md)); upstream's
+`quay.io/minio/kes:2025-03-12T09-35-18Z` is still served, `docker.io/minio/kes`
+is not.
 
 ### 1.5 The Operator's installation
 
@@ -290,8 +296,8 @@ For each tenant, in Git with Argo CD:
   install has [note 20](notes/20-pool-statefulset-recreate.md) (1.3): the Operator
   re-creates the StatefulSets with the new policy and keeps the pods (2.5);
 - set `spec.image` to the fork's MinIO, e.g.
-  `ghcr.io/aursu/minio:RELEASE.2026-12-17T22-36-52Z.aursu.17`, and `spec.kes.image`
-  to `quay.io/minio/kes:2025-03-12T09-35-18Z` if the tenant has KES.
+  `ghcr.io/aursu/minio:RELEASE.2026-12-18T14-49-06Z.aursu.18`, and `spec.kes.image`
+  to `ghcr.io/aursu/kes:2025-03-12T09-35-18Z.aursu.1` if the tenant has KES.
 
 The running servers do not see any of it: they keep the environment and the
 binary they started with.
@@ -645,6 +651,25 @@ From `.12` or earlier straight to `.14`: what the steps above say up to `.13`,
 with aursu.17 as the default MinIO image where they say aursu.16, aursu.15 or
 aursu.14.
 
+From `.14` to `.15` ([note 66](notes/66-default-minio-aursu18-kes-fork.md)): the
+Operator's code is that of `.14`; the CRDs and the ClusterRole do not change.
+
+- the sidecar image moves to the `.15` tag, patched into the running pods one pod
+  at a time: no MinIO server restarts;
+- a tenant without `spec.image` moves to `.15`'s default MinIO image, aursu.18:
+  pulled first, checked, then patched into every pod at once, only the `minio`
+  containers restarting. Set `spec.image` first if it should not, and read "MinIO
+  aursu.18" below first;
+- a tenant with `spec.kes` and without `spec.kes.image` moves to the KES fork's
+  image, `ghcr.io/aursu/kes:2025-03-12T09-35-18Z.aursu.1`: the KES StatefulSet
+  replaces its pods one at a time, the MinIO servers do not restart. With
+  `spec.kes.replicas: 1` no KES pod runs while that one is replaced; set
+  `spec.kes.image` first to choose the moment.
+
+From `.13` or earlier straight to `.15`: what the steps above say up to `.14`,
+with aursu.18 as the default MinIO image where they say aursu.17, aursu.16,
+aursu.15 or aursu.14.
+
 ## MinIO aursu.14
 
 `.9`'s default MinIO image, `RELEASE.2026-12-11T23-52-10Z.aursu.14`, is a security
@@ -813,3 +838,64 @@ What concerns the tenant and what stands in front of it:
   the Tenant.
 - **The bundled `mc`** is aursu.9: `mc admin user svcacct add --policy` accepts a
   policy that names `s3:ForceDeleteObject`, the permission aursu.16 added.
+
+## MinIO aursu.18
+
+`.15`'s default MinIO image, `RELEASE.2026-12-18T14-49-06Z.aursu.18`, is aursu.17
+with security fixes (CVE-2026-55801, CVE-2026-113466, CVE-2026-150417, and fixes
+without a CVE record). Any user could act as root through a presigned Signature V2
+URL. A fan-out upload wrote past a `Deny` on `s3:PutObject`. Console session
+cookies and SSO state could be forged. Server self-update could install a binary
+not meant for it. A token signed with the root secret opened internode RPC. Object
+Lock could be bypassed. Request parts that a signature does not cover changed
+what a request does ([release
+notes](https://github.com/aursu/minio/blob/master/fork/releases/aursu.18.md)).
+Every tenant should run it. A tenant that moves to it from aursu.16 or earlier
+needs what "MinIO aursu.17" and the sections above it say.
+
+What concerns the tenant, its clients and this Operator:
+
+- **Console users sign in again.** Sessions and pending SSO logins issued before
+  the move are refused. The Operator patches the image into every pod at once, so
+  old and new servers overlap only while they restart: sign in once every pod runs
+  aursu.18. Changing `MINIO_ROOT_PASSWORD` now also ends every Console session.
+- **The Prometheus scrape configuration.** With `spec.prometheusOperator: true`
+  the Operator writes a bearer token for the tenant into the Secret
+  `minio-prom-additional-scrape-config` in the Prometheus namespace. The token is
+  signed with the root secret and names the root access key. On aursu.17 and
+  earlier it also opened internode RPC, which reads and writes any drive and takes
+  any lock; aursu.18 accepts it for metrics only. If anyone besides the tenant's
+  administrators could read that Secret or the Prometheus configuration it is
+  loaded into, change `MINIO_ROOT_PASSWORD` in the configuration Secret after the
+  move (on confirmation, [install.md](install.md), "Changing the
+  configuration"). The Operator then writes a token signed with the new secret. The
+  same holds for a token that `mc admin prometheus generate` wrote for a root
+  alias.
+- **Headers a proxy adds.** As for `x-amz-*` since aursu.17, a V4 request with an
+  `x-minio-*` header its signature does not list is refused with 400
+  `AccessDenied`. In a signed request, an `x-amz-*` or `x-minio-*` header sent
+  twice is refused as well, except user metadata (`x-amz-meta-*`,
+  `x-minio-meta-*`). An ingress, proxy or CDN that adds or repeats such a header
+  after the client signed makes every such request fail: fix it there.
+- **Clients and policies.** Refused now: presigned Signature V2 URLs with
+  parameters V2 does not sign, POST uploads that name SSE-C together with SSE-S3
+  or SSE-KMS, a fan-out upload whose policy grants `s3:PutObjectFanOut` without
+  `s3:PutObject` on each entry's key, a rewrite of a locked folder marker (a key
+  ending in `/`) other than an empty marker with an equal or longer retention, and
+  a write that names a `versionId` under GOVERNANCE retention without
+  `x-amz-bypass-governance-retention: true` and `s3:BypassGovernanceRetention`. The
+  release notes, "Changes you may notice", have the details.
+- **Updates go through the image.** An aursu.17 server cannot reach aursu.18 by
+  `mc admin update`: aursu.18 refuses its verify and commit. Under this Operator
+  change `spec.image`, or let a tenant without it take the default. A mirror for
+  `mc admin update` must now be listed in `MINIO_UPDATE_MIRROR_URLS` as HTTPS
+  prefixes.
+- **What earlier releases let through stays.** Objects read through a forged V2
+  URL, written past a `Deny` by a fan-out, or replaced under a lock are not
+  undone. The release notes, "Upgrade notes", say what to look for in the access
+  and audit logs.
+- **The Operator** talks to the tenant through minio-go and madmin-go with
+  Signature V4: it sets no `x-minio-*` header of its own and uses no Signature V2.
+  The Kind suite runs on aursu.18, and its hotfix update moves a tenant from
+  aursu.17 to aursu.18. Nothing to change in the Tenant.
+- **The bundled `mc`** is unchanged: aursu.9.
