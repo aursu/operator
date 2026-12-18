@@ -39,10 +39,12 @@ note 01 fixed, and nothing reports it.
   `ghcr.io/aursu/minio:RELEASE.2026-12-17T22-36-52Z.aursu.17`, the latest
   server fork release (aursu.8 up to `v7.1.1-aursu.5`, aursu.9 up to `.7`, aursu.11 in `.8`, aursu.14 in `.9`, aursu.15 in `.10`, aursu.16 in `.11` … `.13`). Helm
   `tenant.image` the same.
-- **KES.** `DefaultKESImage` = `quay.io/minio/kes:2025-03-12T09-35-18Z`:
-  the same release, from the registry that still serves it (checked
-  2026-12-04: 200). There is no KES fork. The tenant chart's commented
-  KES example already named quay.io.
+- **KES.** `DefaultKESImage` = `ghcr.io/aursu/kes:2025-03-12T09-35-18Z.aursu.1`,
+  the release of the KES fork, aursu/minio-kes ([note
+  66](66-default-minio-aursu18-kes-fork.md)). Up to `.14` it was
+  `quay.io/minio/kes:2025-03-12T09-35-18Z`: the same upstream release, from
+  the registry that still serves it (checked 2026-12-04: 200). The tenant
+  chart's commented KES example names the same image.
 - **Operator image.** Helm `operator.image` =
   `ghcr.io/aursu/minio/operator:v7.1.1-aursu.3`; the kustomize base the
   same. Both charts: `version: 7.1.1-aursu.3`, `appVersion:
@@ -87,7 +89,8 @@ note 01 fixed, and nothing reports it.
   `Makefile` `TAG` still name upstream's registries. No fork workflow
   uses them. `release.sh` would now `sed` a constant that is gone.
 - Examples under `examples/` and test manifests keep upstream image
-  names; the Kind tests set their images themselves (note 04).
+  names, except the KES examples (note 66); the Kind tests set their
+  images themselves (note 04).
 
 ## Tests
 

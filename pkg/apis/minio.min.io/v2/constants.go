@@ -179,10 +179,10 @@ const ConsoleAdminPolicyName = "consoleAdmin"
 
 // KES Related Constants
 
-// DefaultKESImage specifies the KES image of a Tenant that names none. There is no KES
-// fork: this is upstream's last release, from quay.io, which still serves it
-// (docker.io/minio/kes is denied). TENANT_KES_IMAGE overrides it.
-const DefaultKESImage = "quay.io/minio/kes:2025-03-12T09-35-18Z"
+// DefaultKESImage specifies the KES image of a Tenant that names none: the KES
+// fork's release (aursu/minio-kes), upstream's last release rebuilt with a
+// current Go. TENANT_KES_IMAGE overrides it.
+const DefaultKESImage = "ghcr.io/aursu/kes:2025-03-12T09-35-18Z.aursu.1"
 
 // KESInstanceLabel is applied to the KES pods of a Tenant cluster
 const KESInstanceLabel = "v1.min.io/kes"

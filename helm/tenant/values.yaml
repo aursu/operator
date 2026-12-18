@@ -391,15 +391,15 @@ tenant:
   #  ## Image field:
   #  # Image from tag (original behavior), for example:
   #  # image:
-  #  #   repository: quay.io/minio/kes
-  #  #   tag: 2025-03-12T09-35-18Z
+  #  #   repository: ghcr.io/aursu/kes
+  #  #   tag: 2025-03-12T09-35-18Z.aursu.1
   #  # Image from digest (added after original behavior), for example:
   #  # image:
-  #  #   repository: quay.io/minio/kes@sha256
-  #  #   digest: fb15af611149892f357a8a99d1bcd8bf5dae713bd64c15e6eb27fbdb88fc208b
+  #  #   repository: ghcr.io/aursu/kes@sha256
+  #  #   digest: ca69e839fe123ce68788b1b4ac4878d02afbf9b929462a3b9e1c12009b5d0c9d
   #  image:
-  #    repository: quay.io/minio/kes
-  #    tag: 2025-03-12T09-35-18Z
+  #    repository: ghcr.io/aursu/kes
+  #    tag: 2025-03-12T09-35-18Z.aursu.1
   #    pullPolicy: IfNotPresent
   #  env: [ ]
   #  replicas: 2
