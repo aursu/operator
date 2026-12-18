@@ -28,12 +28,12 @@ DEV_TEST=$OPERATOR_DEV_TEST
 # is denied, dl.min.io answers 410. The tests use the releases of the forks
 # this Operator is maintained for, aursu/minio and aursu/mc.
 TEST_MINIO_REPOSITORY="${TEST_MINIO_REPOSITORY:-ghcr.io/aursu/minio}"
-TEST_MINIO_TAG="${TEST_MINIO_TAG:-RELEASE.2026-12-14T23-54-00Z.aursu.16}"
+TEST_MINIO_TAG="${TEST_MINIO_TAG:-RELEASE.2026-12-17T22-36-52Z.aursu.17}"
 TEST_MINIO_IMAGE="${TEST_MINIO_REPOSITORY}:${TEST_MINIO_TAG}"
-TEST_MC_RELEASE="${TEST_MC_RELEASE:-RELEASE.2026-12-11T18-12-32Z.aursu.8}"
+TEST_MC_RELEASE="${TEST_MC_RELEASE:-RELEASE.2026-12-15T01-27-25Z.aursu.9}"
 TEST_MC_IMAGE="${TEST_MC_IMAGE:-ghcr.io/aursu/mc:${TEST_MC_RELEASE}}"
 # sha256 of mc-linux-amd64 in that release (its mc-linux-amd64.sha256sum).
-TEST_MC_LINUX_AMD64_SHA256="9475cc69f5d5fb0daedc0b5bec09b5f2eacbade3f706b401231e61f807c42da1"
+TEST_MC_LINUX_AMD64_SHA256="cf4b0e218c21fd6108ea3259e5ce519d5fc1b1627c64eb5d242b7e50c3096d1a"
 # The upstream Operator release the upgrade test starts from. Upstream is
 # archived, so this is its last release for good.
 UPSTREAM_OPERATOR_RELEASE="7.1.1"
