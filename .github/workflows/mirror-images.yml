@@ -1,0 +1,58 @@
+name: Mirror images
+
+# Copies the Docker Hub images the CI needs to ghcr.io/aursu/mirror/<path>,
+# digest unchanged (.github/mirror-images.txt, fork note 67). The CI pulls
+# them from there: GitHub's runners share their addresses, and Docker Hub
+# limits or refuses anonymous pulls from them.
+#
+# Runs by hand, and on a push that changes the list, the script or this
+# workflow. A copy that is already in the mirror is copied again; the
+# registry keeps the blobs it has.
+on:
+  workflow_dispatch:
+
+  push:
+    paths:
+      - .github/mirror-images.txt
+      - .github/mirror-images.py
+      - .github/workflows/mirror-images.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    name: Copy to ghcr.io/aursu/mirror
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write # push to ghcr.io/aursu/mirror/*
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      # crane copies an image index with all its platforms and keeps its digest.
+      - name: Install crane
+        shell: bash
+        run: go install github.com/google/go-containerregistry/cmd/crane@v0.22.1
+
+      - name: Log in to ghcr.io
+        shell: bash
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: crane auth login ghcr.io -u "${{ github.actor }}" --password-stdin <<<"$TOKEN"
+
+      # Copies each line of the list and checks the digest the mirror serves
+      # for its tag; a failure is annotated on its line of the list.
+      - name: Copy
+        run: python3 .github/mirror-images.py

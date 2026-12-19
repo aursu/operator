@@ -37,6 +37,9 @@ A release `v7.1.1-aursu.<N>` is a pull request, then a tag; the tag starts
    old digest (note 18), so tag on the day of the re-pin: a tag pushed after
    a Sunday rebuild with the old pin fails to build. Every other pinned
    digest must resolve in its registry, not only from a local cache.
+   The images the CI would take from Docker Hub (`golang`, buildkit, binfmt,
+   the Kind nodes) come from `ghcr.io/aursu/mirror`: a new version goes into
+   `.github/mirror-images.txt` and the mirror first (note 67).
 3. **Tag** the merge commit, annotated (`git tag -a v7.1.1-aursu.<N>`). The
    step "Versions in the charts and manifests" fails the run when a file of
    step 1 names another release (note 16).
@@ -115,3 +118,4 @@ A release `v7.1.1-aursu.<N>` is a pull request, then a tag; the tag starts
 | 64 | [GitHub Releases for the release tags](notes/64-github-releases.md) |
 | 65 | [default MinIO image aursu.17](notes/65-default-minio-aursu17.md) |
 | 66 | [default MinIO image aursu.18, default KES image from the KES fork](notes/66-default-minio-aursu18-kes-fork.md) |
+| 67 | [the CI pulls its Docker Hub images from a ghcr mirror](notes/67-ghcr-mirror.md) |

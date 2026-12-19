@@ -1,0 +1,18 @@
+# Docker Hub images the CI needs, copied to ghcr.io/aursu/mirror/<path> by
+# .github/workflows/mirror-images.yml (fork note 67). One image per line:
+#
+#   <Docker Hub path>:<tag>@<digest>  ->  ghcr.io/aursu/mirror/<Docker Hub path>:<tag>
+#
+# The copy keeps the digest, so a reference to the mirror names the same
+# digest as Docker Hub. A new version: add its line, run the workflow, then
+# change the reference. Remove a line only after nothing refers to it.
+
+# setup-buildx-action (driver-opts image=...): goreleaser, Kind tests, release images
+moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+# setup-qemu-action (image: ...): goreleaser
+tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+# Dockerfile.release, build stage
+library/golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb
+# testing/kind-config.yaml, testing/kind-config-floor.yaml
+kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+kindest/node:v1.30.10@sha256:4de75d0e82481ea846c0ed1de86328d821c1e6a6a91ac37bf804e5313670e507
