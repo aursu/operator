@@ -63,9 +63,17 @@ it would no longer build. A new version of an image is a new line of
 
 - The packages of the other repositories (`aursu/minio`, `aursu/mc`,
   `aursu/minio-kes`, ...).
-- OCI referrers (manifests that name a tagged image in a `subject` field
-  and are in no index). None of our workflows pushes such manifests; the
-  script would take them as unused.
+- OCI referrers that no tagged version refers to: a manifest that names
+  an image in its `subject` field and is in no tagged index would be taken
+  as unused. **Corrected 2026-12-19:** the mirror does hold such manifests.
+  The buildkit and binfmt indexes on Docker Hub carry one attestation
+  manifest per platform, whose `subject` is that platform's manifest.
+  ghcr.io has no referrers API, so the copy (`crane copy`) also pushed a
+  fallback tag `sha256-<platform digest>` per platform: an index that lists
+  the attestation (6 such tags in `mirror/moby/buildkit`, 8 in
+  `mirror/tonistiigi/binfmt`). Each attestation is therefore referred to
+  twice, by the image's index and by its fallback tag, and stays. The
+  earlier text said that none of our workflows pushes such manifests.
 
 ## Tests
 
@@ -78,5 +86,9 @@ it would no longer build. A new version of an image is a new line of
   (exit 2). A dry run deletes nothing; `--delete` deletes exactly the
   versions the dry run listed.
 - ruff 0.8.6 (`check`, `format`), actionlint 1.7.12.
-- On GitHub: after the merge, a manual run without `delete` lists what the
-  first scheduled run would delete.
+- On GitHub, 2026-12-19, a manual run without `delete` (run 50527164916):
+  nothing unused in any of the six packages. The untagged versions are all
+  referred to by a tagged version; `mirror/kindest/node`, for example, has
+  2 tagged indexes and their 4 platform manifests (amd64, arm64 each).
+  Whether `GITHUB_TOKEN` may delete shows only in the first run that
+  deletes something.
