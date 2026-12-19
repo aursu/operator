@@ -5,14 +5,16 @@ name: Mirror images
 # them from there: GitHub's runners share their addresses, and Docker Hub
 # limits or refuses anonymous pulls from them.
 #
-# Runs by hand, and on a push that changes the list. A copy that is already
-# in the mirror is copied again; the registry keeps the blobs it has.
+# Runs by hand, and on a push that changes the list, the script or this
+# workflow. A copy that is already in the mirror is copied again; the
+# registry keeps the blobs it has.
 on:
   workflow_dispatch:
 
   push:
     paths:
       - .github/mirror-images.txt
+      - .github/mirror-images.py
       - .github/workflows/mirror-images.yml
 
 permissions:
@@ -50,25 +52,7 @@ jobs:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: crane auth login ghcr.io -u "${{ github.actor }}" --password-stdin <<<"$TOKEN"
 
-      # Each line is <path>:<tag>@<digest>. The copy is checked by the digest
-      # the mirror serves for the tag.
+      # Copies each line of the list and checks the digest the mirror serves
+      # for its tag; a failure is annotated on its line of the list.
       - name: Copy
-        shell: bash
-        run: |
-          set -euo pipefail
-          failed=0
-          while read -r line; do
-            [[ -z $line || $line == \#* ]] && continue
-            [[ $line =~ ^([a-z0-9._/-]+):([A-Za-z0-9._-]+)@(sha256:[0-9a-f]{64})$ ]] ||
-              { echo "::error::not <path>:<tag>@<digest>: $line"; failed=1; continue; }
-            path="${BASH_REMATCH[1]}" tag="${BASH_REMATCH[2]}" digest="${BASH_REMATCH[3]}"
-            target="ghcr.io/aursu/mirror/$path:$tag"
-            echo "docker.io/$path@$digest -> $target"
-            if ! crane copy "docker.io/$path@$digest" "$target"; then
-              echo "::error::copy failed: $line"; failed=1; continue
-            fi
-            served="$(crane digest "$target")"
-            [[ $served == "$digest" ]] ||
-              { echo "::error::$target is $served, expected $digest"; failed=1; }
-          done <.github/mirror-images.txt
-          exit "$failed"
+        run: python3 .github/mirror-images.py

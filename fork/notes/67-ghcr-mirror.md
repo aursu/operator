@@ -38,10 +38,16 @@ pinned.
   `<path>:<tag>@<digest>`, with exact tags: `buildx-stable-1` and `latest`
   are `moby/buildkit:v0.35.2` and `tonistiigi/binfmt:qemu-v10.2.3` today
   (same digests).
-- `.github/workflows/mirror-images.yml`: copies each line to
-  `ghcr.io/aursu/mirror/<path>:<tag>` with `crane copy` (go-containerregistry
-  `v0.22.1`) and checks that the mirror serves the same digest. It runs by
-  hand and on a push that changes the list or the workflow.
+- `.github/mirror-images.py` (Python 3, standard library only): copies each
+  line to `ghcr.io/aursu/mirror/<path>:<tag>` with `crane copy`
+  (go-containerregistry `v0.22.1`) and checks that the mirror serves the
+  listed digest for the tag. Every line is tried; a malformed line or a
+  failed copy is a GitHub annotation on its line of the list, the step
+  summary gets a table of the images, and the exit code is 1 if any line
+  failed. Outside Actions it prints `file:line: message` and the table.
+- `.github/workflows/mirror-images.yml`: installs crane, logs in to ghcr.io
+  and runs the script. It runs by hand and on a push that changes the list,
+  the script or the workflow.
 - The CI takes the images from the mirror, by digest:
   - `setup-buildx-action`: `driver-opts: image=ghcr.io/aursu/mirror/moby/buildkit:v0.35.2@sha256:806a47f6…`
     (goreleaser, Kind tests, Release images);
@@ -70,6 +76,11 @@ list, let the mirror workflow run, then change the reference.
 
 ## Why not the obvious alternatives
 
+- **The copy loop as bash inside the workflow** (the first version of this
+  change). It worked, but parsing, copying, checking and reporting were one
+  block of regular expressions and `BASH_REMATCH`; the script names each
+  step, can be run and tested outside Actions, and points an error at its
+  line of the list.
 - **Log in to Docker Hub with a token.** That is the smallest change, but
   the CI still depends on Docker Hub, its limits and its outages. It also
   needs an account and a secret that someone must keep.
