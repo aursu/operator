@@ -1,0 +1,52 @@
+name: Package cleanup
+
+# Deletes the untagged versions of this repository's container packages that
+# no tagged version refers to and that are older than seven days
+# (.github/ghcr-cleanup.py, fork note 68). The platform manifests of a tagged
+# multi-platform image are untagged versions too; they stay.
+#
+# Weekly, and by hand: a manual run only reports, unless "delete" is set.
+# A new package of this repository (a new mirror image path, a new image)
+# goes into the list below.
+on:
+  schedule:
+    - cron: "0 4 * * 1" # Mondays 04:00 UTC
+
+  workflow_dispatch:
+    inputs:
+      delete:
+        description: Delete (without it the run only reports)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    name: Delete unused untagged versions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write # delete package versions
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Clean up
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: >-
+          python3 .github/ghcr-cleanup.py --owner aursu
+          ${{ (github.event_name == 'schedule' || inputs.delete) && '--delete' || '' }}
+          minio/operator
+          minio/operator-sidecar
+          mirror/moby/buildkit
+          mirror/tonistiigi/binfmt
+          mirror/library/golang
+          mirror/kindest/node
