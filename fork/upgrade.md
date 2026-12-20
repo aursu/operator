@@ -1,7 +1,7 @@
 # Upgrading a cluster from the upstream Operator
 
 How to replace a running upstream MinIO Operator (`v6.0.x`, `v7.0.x`, `v7.1.x`)
-with this fork's `v7.1.1-aursu.14` on a cluster that already has tenants, and how to
+with this fork's `v7.1.1-aursu.16` on a cluster that already has tenants, and how to
 move the tenants to the fork's MinIO image in the same step. Upgrading from an
 earlier release of this fork is at the end. A new installation, the Argo CD
 Application, and how a tenant behaves when its servers restart are in
@@ -58,8 +58,10 @@ the end if a proxy in front of a tenant adds such headers.
 `v7.1.1-aursu.15` is the code of `.14` with a new default MinIO image,
 `RELEASE.2026-12-18T14-49-06Z.aursu.18`, a security release (any user could act as
 root through a presigned Signature V2 URL), and the KES fork's image as the
-default KES image: read "MinIO aursu.18" at the end. Upgrading from `.7` … `.14`
-is at the end.
+default KES image: read "MinIO aursu.18" at the end.
+`v7.1.1-aursu.16` is the code of `.15` with the same default images; its CRD
+reference in `docs/` covers the status fields ([note
+69](notes/69-crd-reference-status.md)). Upgrading from `.7` … `.15` is at the end.
 
 ## What changes for a tenant
 
@@ -669,6 +671,15 @@ Operator's code is that of `.14`; the CRDs and the ClusterRole do not change.
 From `.13` or earlier straight to `.15`: what the steps above say up to `.14`,
 with aursu.18 as the default MinIO image where they say aursu.17, aursu.16,
 aursu.15 or aursu.14.
+
+From `.15` to `.16` ([note 69](notes/69-crd-reference-status.md)): the
+Operator's code is that of `.15`; the CRDs, the ClusterRole and the default
+MinIO and KES images do not change.
+
+- the sidecar image moves to the `.16` tag, patched into the running pods one pod
+  at a time: no MinIO server restarts.
+
+From `.14` or earlier straight to `.16`: what the steps above say up to `.15`.
 
 ## MinIO aursu.14
 
