@@ -980,7 +980,9 @@ What concerns the tenant, its clients and this Operator:
     aursu.18 or earlier stays so until the version is replicated again in
     full.
 - **Revoking sessions.**
-  - `mc admin user revoke-tokens` now reaches every server of the tenant.
+  - Revoking STS sessions (`mc admin accesskey sts-revoke`, and
+    `mc idp ldap accesskey sts-revoke` for AD/LDAP users) now reaches every
+    server of the tenant.
   - It reads the sessions on disk, so it also revokes sessions the receiving
     server had not used since it started. When IAM storage cannot be read, it
     fails instead of answering 204.
