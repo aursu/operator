@@ -404,7 +404,7 @@ jobs:
           echo "TEST_OPERATOR_IMAGES_LOADED=true" >>"$GITHUB_ENV"
       - name: Tenant upgrade to hotfix version
         run: |
-          "${GITHUB_WORKSPACE}/testing/tenant-hotfix-update.sh" "ghcr.io/aursu/minio:RELEASE.2026-12-17T22-36-52Z.aursu.17" "ghcr.io/aursu/minio:RELEASE.2026-12-18T14-49-06Z.aursu.18"
+          "${GITHUB_WORKSPACE}/testing/tenant-hotfix-update.sh" "ghcr.io/aursu/minio:RELEASE.2026-12-18T14-49-06Z.aursu.18" "ghcr.io/aursu/minio:RELEASE.2026-12-20T17-23-16Z.aursu.19"
   test-kes:
     timeout-minutes: 30
     runs-on: ${{ matrix.os }}

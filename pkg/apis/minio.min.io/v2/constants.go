@@ -146,7 +146,7 @@ const MinIOVolumeSubPath = ""
 // release of the aursu/minio server fork. Upstream's images are no longer served
 // (quay.io/minio/minio answers 401, docker.io/minio/minio is denied). Raised by hand
 // when the server fork releases; TENANT_MINIO_IMAGE overrides it.
-const DefaultMinIOImage = "ghcr.io/aursu/minio:RELEASE.2026-12-18T14-49-06Z.aursu.18"
+const DefaultMinIOImage = "ghcr.io/aursu/minio:RELEASE.2026-12-20T17-23-16Z.aursu.19"
 
 // MinIOHLSvcNameSuffix specifies the suffix added to Tenant name to create a headless service
 const MinIOHLSvcNameSuffix = "-hl"

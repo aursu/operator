@@ -121,3 +121,4 @@ A release `v7.1.1-aursu.<N>` is a pull request, then a tag; the tag starts
 | 67 | [the CI pulls its Docker Hub images from a ghcr mirror](notes/67-ghcr-mirror.md) |
 | 68 | [weekly cleanup of the untagged package versions](notes/68-ghcr-cleanup.md) |
 | 69 | [the CRD reference with status, generated and checked in CI](notes/69-crd-reference-status.md) |
+| 70 | [default MinIO image aursu.19](notes/70-default-minio-aursu19.md) |
