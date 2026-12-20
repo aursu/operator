@@ -535,10 +535,23 @@ type TenantUsage struct {
 
 // TenantStatus is the status for a Tenant resource
 type TenantStatus struct {
-	CurrentState      string `json:"currentState"`
-	AvailableReplicas int32  `json:"availableReplicas"`
-	Revision          int32  `json:"revision"`
-	SyncVersion       string `json:"syncVersion"`
+	// The step of its work on the tenant that the Operator last reached, in
+	// words, for example `Provisioning MinIO Statefulset`, `Waiting for
+	// Tenant to be healthy` or `Updating MinIO Version`; `Initialized` once
+	// every step is done. The Operator writes it when it changes.
+	CurrentState string `json:"currentState"`
+	// The available pods of the tenant's pools: the sum of the available
+	// replicas of the pool StatefulSets. The Operator writes it together with
+	// `currentState`; the provisioning and waiting states write 0.
+	AvailableReplicas int32 `json:"availableReplicas"`
+	// Not written by the Operator: it stays 0. The Operator copies it into the
+	// `min.io/revision` annotation of the pool StatefulSets.
+	Revision int32 `json:"revision"`
+	// The version of the Operator's tenant upgrades applied to this tenant,
+	// `v6.0.0` at present. A tenant without it is taken as new and gets the
+	// current version; when it is lower, the Operator applies the newer
+	// upgrades. A tenant below `v5.0.0` is refused with an error.
+	SyncVersion string `json:"syncVersion"`
 	// Keeps track of all the TLS certificates managed by the operator
 	// +nullable
 	Certificates CertificateStatus `json:"certificates"`
@@ -578,13 +591,16 @@ type TenantStatus struct {
 	// Information about tenant usage
 	Usage TenantUsage `json:"usage,omitempty"`
 
-	// ProvisionedUsers keeps track for telling if operator already created initial users for the tenant
+	// True once the Operator has created the users of `spec.users`. While it is
+	// true the Operator creates no users: a user added to `spec.users` later is
+	// not created.
 	// +deprecated
 	ProvisionedUsers bool `json:"provisionedUsers,omitempty"`
 	// *Optional* +
 	//
-	// Health Message regarding the State of the tenant
-	// ProvisionedBuckets keeps track for telling if operator already created initial buckets for the tenant
+	// True once the Operator has created a bucket of `spec.buckets`. The
+	// Operator does not read it: on each pass over the tenant it creates the
+	// buckets of `spec.buckets` that do not exist.
 	// +deprecated
 	ProvisionedBuckets bool `json:"provisionedBuckets,omitempty"`
 	// *Optional* +

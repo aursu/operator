@@ -46,18 +46,21 @@ type PolicyBinding struct {
 	Status PolicyBindingStatus `json:"status,omitempty"`
 }
 
-// PolicyBindingStatus is the status for a PolicyBinding resource
+// PolicyBindingStatus is the status for a PolicyBinding resource. The
+// Operator does not write it.
 type PolicyBindingStatus struct {
-	// *Required* +
+	// Not written by the Operator: it stays empty.
 	CurrentState string `json:"currentState"`
 
-	// Keeps track of the invocations related to the PolicyBinding
+	// Not written by the Operator.
 	// +nullable
 	Usage PolicyBindingUsage `json:"usage"`
 }
 
 // PolicyBindingUsage are metrics regarding the usage of the policyBinding
 type PolicyBindingUsage struct {
+	// Not written by the Operator: it stays 0. The field name is spelled as
+	// the API has it.
 	Authorizations int64 `json:"authotizations,omitempty"`
 }
 
