@@ -49,7 +49,7 @@ changes for a tenant's users and replication:
 - clock skew and the rights of a replication user;
 - condition values;
 - replica writes;
-- `revoke-tokens`;
+- revoking STS sessions (`mc admin accesskey sts-revoke`);
 - Signature V2 in the header.
 
 It also says why the Operator itself is not affected. The Operator signs with
@@ -76,3 +76,12 @@ Leaving the default image to the release PR, as `.15` did, would keep master's
 default image and the Kind suite on different MinIO releases until the tag. The
 suite should run on the image the next release ships, so both move here, and
 the release PR names only the Operator version.
+
+## Correction (2026-12-20)
+
+The first version of the "MinIO aursu.19" section named the command
+`mc admin user revoke-tokens`, as the aursu.19 release text does. mc has no
+such command: mc aursu.9 answers "`revoke-tokens` is not a recognized
+command". `revoke-tokens` is the admin API (`/minio/admin/v3/revoke-tokens`).
+The mc commands that call it are `mc admin accesskey sts-revoke` and
+`mc idp ldap accesskey sts-revoke`. The section now names those.
