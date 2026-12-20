@@ -910,3 +910,88 @@ What concerns the tenant, its clients and this Operator:
   The Kind suite runs on aursu.18, and its hotfix update moves a tenant from
   aursu.17 to aursu.18. Nothing to change in the Tenant.
 - **The bundled `mc`** is unchanged: aursu.9.
+
+## MinIO aursu.19
+
+The next default MinIO image, `RELEASE.2026-12-20T17-23-16Z.aursu.19`, is aursu.18
+with security fixes. A `Deny` on a policy condition was bypassed by another
+spelling of the same value: an Object Lock mode, a legal hold, a version ID, an
+encryption name. A write marked as a replica replaced, unlocked or deleted a
+locked version. Replicated lock and tag changes stored SSE-KMS data in plain
+text on the target. A revoked STS session kept working on the other nodes. Every
+OpenID session of a user took the policy of the user's latest login. A version
+could be dated in the future and hide every later write ([release
+notes](https://github.com/aursu/minio/blob/master/fork/releases/aursu.19.md)).
+Every tenant should run it. A tenant that moves to it from aursu.17 or earlier
+needs what "MinIO aursu.18" and the sections above it say.
+
+What concerns the tenant, its clients and this Operator:
+
+- **OpenID sessions keep the policy they were issued with.** Once a server runs
+  aursu.19, a live OpenID session is authorized by that policy. A session that
+  had widened through a later login of the same user loses that. One that had
+  narrowed gets back what it was issued with, until it expires. A policy changed
+  in the identity provider reaches a running session only when it is renewed.
+  Access keys created by a session still follow the user's latest login.
+- **Replication between clusters.**
+  - Upgrade the target tenants as well.
+  - Their clocks must be within 15 minutes of the sources'.
+  - A replication user needs `s3:ReplicateObject`, and `s3:ReplicateDelete`
+    and `s3:ReplicateTags` for deletes and tags.
+  - Requests that carry the replication source headers (`x-minio-source-*`)
+    without such a right are refused with 403.
+  - A version dated in the future no longer replicates to an upgraded target:
+    on the source its status stays FAILED until it is deleted by version ID.
+- **Policy conditions see the value the request acts on.** This includes:
+  - the lock mode and legal hold in upper case;
+  - the canonical version ID, also for each DeleteObjects entry;
+  - `AES256` for SSE-S3;
+  - the KMS key as both its ID and its ARN;
+  - `s3:x-amz-content-sha256` for every Signature V4 request but POST uploads.
+
+  A `ForAllValues` condition that names the KMS key only by ID or only by ARN
+  no longer holds. An OpenID `username` claim no longer replaces
+  `aws:username`: use `jwt:preferred_username` or another `jwt:*` key.
+- **Replica writes and Object Lock.**
+  - A replica write to a version under unexpired COMPLIANCE retention or a
+    legal hold is refused with 400 `InvalidRequest`, unless it copies the
+    version onto itself.
+  - That copy changes the metadata only, and it is refused with an SSE-C key.
+  - SSE-KMS data that replication stored in plain text on a target running
+    aursu.18 or earlier stays so until the version is replicated again in
+    full.
+- **Revoking sessions.**
+  - `mc admin user revoke-tokens` now reaches every server of the tenant.
+  - It reads the sessions on disk, so it also revokes sessions the receiving
+    server had not used since it started. When IAM storage cannot be read, it
+    fails instead of answering 204.
+  - A user who may revoke only their own sessions gets 403 for any other user.
+  - An access key expiry outside 15 minutes to 365 days is refused with 400,
+    not 500.
+- **Signature V2 in the `Authorization` header.** It is refused for the same
+  request parts as presigned V2 since aursu.18:
+  - client `x-minio-*` headers;
+  - the subresources V2 does not sign;
+  - `x-amz-*`, `x-minio-*` and `Content-Type` query parameters.
+
+  `mc --api S3v2` fails for `mc retention` and `mc legalhold`. Use Signature V4.
+- **What earlier releases let through stays.** None of the following is
+  undone:
+  - locks set past a `Deny`;
+  - versions dated in the future;
+  - versions replaced or deleted through replica writes;
+  - sessions widened by another login.
+
+  The release notes, "Upgrade notes", say how to find versions dated in the
+  future.
+- **The Operator** is not affected:
+  - It talks to the tenant through minio-go and madmin-go with Signature V4.
+  - It sends no replication headers and does not revoke sessions.
+  - Its STS endpoint issues sessions with `AssumeRole` under the tenant's
+    credentials. Those sessions carry their session policy, not an OpenID
+    policy claim, so the change of aursu/minio #267 does not apply
+    to them (`IsAllowedSTS` in its `cmd/iam.go`).
+
+  The Kind suite runs on aursu.19, and its hotfix update moves a tenant from
+  aursu.18 to aursu.19. Nothing to change in the Tenant.
+- **The bundled `mc`** is unchanged: aursu.9.

@@ -36,8 +36,8 @@ note 01 fixed, and nothing reports it.
   the error if there is none, and logs the image and where it came from:
   `Sidecar image for tenant pods: <image> (from <source>)`.
 - **MinIO.** `DefaultMinIOImage` =
-  `ghcr.io/aursu/minio:RELEASE.2026-12-18T14-49-06Z.aursu.18`, the latest
-  server fork release (aursu.8 up to `v7.1.1-aursu.5`, aursu.9 up to `.7`, aursu.11 in `.8`, aursu.14 in `.9`, aursu.15 in `.10`, aursu.16 in `.11` … `.13`, aursu.17 in `.14`). Helm
+  `ghcr.io/aursu/minio:RELEASE.2026-12-20T17-23-16Z.aursu.19`, the latest
+  server fork release (aursu.8 up to `v7.1.1-aursu.5`, aursu.9 up to `.7`, aursu.11 in `.8`, aursu.14 in `.9`, aursu.15 in `.10`, aursu.16 in `.11` … `.13`, aursu.17 in `.14`, aursu.18 in `.15` and `.16`, aursu.19 from `.17`). Helm
   `tenant.image` the same.
 - **KES.** `DefaultKESImage` = `ghcr.io/aursu/kes:2025-03-12T09-35-18Z.aursu.1`,
   the release of the KES fork, aursu/minio-kes ([note
