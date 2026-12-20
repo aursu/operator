@@ -1,0 +1,48 @@
+name: CRD reference
+
+# Fails when docs/tenant_crd.adoc or docs/policybinding_crd.adoc differ from
+# what the API types generate (.github/crd-docs-check.py, fork note 69), so a
+# change to the types cannot land without its reference.
+on:
+  pull_request:
+    branches: [master]
+    paths:
+      - "pkg/apis/**"
+      - "docs/*_crd.adoc"
+      - "docs/templates/**"
+      - "Makefile"
+      - ".github/crd-docs-check.py"
+      - ".github/workflows/crd-docs.yml"
+  push:
+    branches: [master]
+    paths:
+      - "pkg/apis/**"
+      - "docs/*_crd.adoc"
+      - "docs/templates/**"
+      - "Makefile"
+      - ".github/crd-docs-check.py"
+      - ".github/workflows/crd-docs.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Reference in step with the types
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Check
+        run: python3 .github/crd-docs-check.py

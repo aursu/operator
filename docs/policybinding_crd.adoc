@@ -67,15 +67,17 @@ PolicyBinding is a https://kubernetes.io/docs/concepts/overview/working-with-obj
 |*`kind`* __string__ 
 |`PolicyBinding`
 
-|*`metadata`* __link:https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.23/#objectmeta-v1-meta[$$ObjectMeta$$]__ 
+|*`metadata`* __link:https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#objectmeta-v1-meta[$$ObjectMeta$$]__ 
 |Refer to Kubernetes API documentation for fields of `metadata`.
 
 
 |*`spec`* __xref:{anchor_prefix}-github-com-minio-operator-pkg-apis-sts-min-io-v1beta1-policybindingspec[$$PolicyBindingSpec$$]__ 
 |*Required* +
 
-
 The root field for the MinIO PolicyBinding object.
+
+|*`status`* __xref:{anchor_prefix}-github-com-minio-operator-pkg-apis-sts-min-io-v1beta1-policybindingstatus[$$PolicyBindingStatus$$]__ 
+|Status provides details of the state of the PolicyBinding
 
 |===
 
@@ -97,7 +99,7 @@ PolicyBindingList is a list of PolicyBinding resources
 |*`kind`* __string__ 
 |`PolicyBindingList`
 
-|*`metadata`* __link:https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.23/#listmeta-v1-meta[$$ListMeta$$]__ 
+|*`metadata`* __link:https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#listmeta-v1-meta[$$ListMeta$$]__ 
 |Refer to Kubernetes API documentation for fields of `metadata`.
 
 
@@ -124,7 +126,6 @@ PolicyBindingSpec (`spec`) defines the configuration of a MinIO PolicyBinding ob
 |*`application`* __xref:{anchor_prefix}-github-com-minio-operator-pkg-apis-sts-min-io-v1beta1-application[$$Application$$]__ 
 |*Required* +
 
-
 The Application Property identifies the namespace and service account that will be authorized
 
 |*`policies`* __string array__ 
@@ -133,6 +134,28 @@ The Application Property identifies the namespace and service account that will 
 |===
 
 
+[id="{anchor_prefix}-github-com-minio-operator-pkg-apis-sts-min-io-v1beta1-policybindingstatus"]
+==== PolicyBindingStatus 
+
+PolicyBindingStatus is the status for a PolicyBinding resource. The
+Operator does not write it.
+
+.Appears In:
+****
+- xref:{anchor_prefix}-github-com-minio-operator-pkg-apis-sts-min-io-v1beta1-policybinding[$$PolicyBinding$$]
+****
+
+[cols="25a,75a", options="header"]
+|===
+| Field | Description
+
+|*`currentState`* __string__ 
+|Not written by the Operator: it stays empty.
+
+|*`usage`* __xref:{anchor_prefix}-github-com-minio-operator-pkg-apis-sts-min-io-v1beta1-policybindingusage[$$PolicyBindingUsage$$]__ 
+|Not written by the Operator.
+
+|===
 
 
 [id="{anchor_prefix}-github-com-minio-operator-pkg-apis-sts-min-io-v1beta1-policybindingusage"]
@@ -150,7 +173,8 @@ PolicyBindingUsage are metrics regarding the usage of the policyBinding
 | Field | Description
 
 |*`authotizations`* __integer__ 
-|
+|Not written by the Operator: it stays 0. The field name is spelled as
+the API has it.
 
 |===
 
