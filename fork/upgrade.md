@@ -1,7 +1,7 @@
 # Upgrading a cluster from the upstream Operator
 
 How to replace a running upstream MinIO Operator (`v6.0.x`, `v7.0.x`, `v7.1.x`)
-with this fork's `v7.1.1-aursu.16` on a cluster that already has tenants, and how to
+with this fork's `v7.1.1-aursu.17` on a cluster that already has tenants, and how to
 move the tenants to the fork's MinIO image in the same step. Upgrading from an
 earlier release of this fork is at the end. A new installation, the Argo CD
 Application, and how a tenant behaves when its servers restart are in
@@ -61,7 +61,12 @@ root through a presigned Signature V2 URL), and the KES fork's image as the
 default KES image: read "MinIO aursu.18" at the end.
 `v7.1.1-aursu.16` is the code of `.15` with the same default images; its CRD
 reference in `docs/` covers the status fields ([note
-69](notes/69-crd-reference-status.md)). Upgrading from `.7` … `.15` is at the end.
+69](notes/69-crd-reference-status.md)).
+`v7.1.1-aursu.17` is the code of `.16` with a new default MinIO image,
+`RELEASE.2026-12-20T17-23-16Z.aursu.19`, a security release (a `Deny` on a policy
+condition and Object Lock could be bypassed, and OpenID sessions keep the policy
+they were issued with): read "MinIO aursu.19" at the end. Upgrading from `.7` …
+`.16` is at the end.
 
 ## What changes for a tenant
 
@@ -681,6 +686,20 @@ MinIO and KES images do not change.
 
 From `.14` or earlier straight to `.16`: what the steps above say up to `.15`.
 
+From `.16` to `.17` ([note 70](notes/70-default-minio-aursu19.md)): the
+Operator's code is that of `.16`; the CRDs, the ClusterRole and the default KES
+image do not change.
+
+- the sidecar image moves to the `.17` tag, patched into the running pods one pod
+  at a time: no MinIO server restarts;
+- a tenant without `spec.image` moves to `.17`'s default MinIO image, aursu.19:
+  pulled first, checked, then patched into every pod at once, only the `minio`
+  containers restarting. Set `spec.image` first if it should not, and read "MinIO
+  aursu.19" below first.
+
+From `.15` or earlier straight to `.17`: what the steps above say up to `.16`,
+with aursu.19 as the default MinIO image where they say aursu.18 or earlier.
+
 ## MinIO aursu.14
 
 `.9`'s default MinIO image, `RELEASE.2026-12-11T23-52-10Z.aursu.14`, is a security
@@ -913,7 +932,7 @@ What concerns the tenant, its clients and this Operator:
 
 ## MinIO aursu.19
 
-The next default MinIO image, `RELEASE.2026-12-20T17-23-16Z.aursu.19`, is aursu.18
+`.17`'s default MinIO image, `RELEASE.2026-12-20T17-23-16Z.aursu.19`, is aursu.18
 with security fixes. A `Deny` on a policy condition was bypassed by another
 spelling of the same value: an Object Lock mode, a legal hold, a version ID, an
 encryption name. A write marked as a replica replaced, unlocked or deleted a
