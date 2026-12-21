@@ -1,30 +1,12 @@
 # Passing custom Certs/CAs to Operator
 
-To configure MinIO Operator to trust custom certificates, create a secret with the certificate.
+To configure MinIO Operator to trust custom certificates, create a secret whose name starts with `operator-ca-tls-` in
+the Operator's namespace, with the CA certificate under the key `ca.crt`, `public.crt` or `tls.crt`:
 
 ```shell
-kubectl create secret generic my-custom-tls -n minio-operator --from-file=path/to/public.crt
+kubectl create secret generic operator-ca-tls-custom -n minio-operator --from-file=ca.crt=path/to/ca.crt
 ```
 
-Then, add the following volume to the `minio-operator` deployment under `.spec.template.spec`,
-
-```yaml
-      volumes:
-        - name: tls-certificates
-          projected:
-            defaultMode: 420
-            sources:
-              - secret:
-                  items:
-                    - key: public.crt
-                      path: CAs/custom-public.crt
-                  name: my-custom-tls
-```
-
-and the following under `.spec.template.spec.container[0]`
-
-```yaml
-        volumeMounts:
-          - mountPath: /tmp/certs
-            name: tls-certificates
-```
+The Operator reads every such secret through the Kubernetes API and adds the certificates to the CAs it trusts, together
+with the system CAs and the cluster's CA. It picks up a new or changed secret without a restart; no volume needs to be
+added to the `minio-operator` deployment.

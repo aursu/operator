@@ -1,4 +1,4 @@
-# MinIO tenant with Let's Encrypt [![Slack](https://slack.min.io/slack?type=svg)](https://slack.min.io)
+# MinIO tenant with Let's Encrypt
 
 This document explains how to deploy a MinIO tenant using certificates generated
 by [Let's Encrypt](https://letsencrypt.org/).
@@ -7,26 +7,19 @@ by [Let's Encrypt](https://letsencrypt.org/).
 
 ### Prerequisites
 
-- Kubernetes version `+v1.19`. While cert-manager
-  supports [earlier K8s versions](https://cert-manager.io/docs/installation/supported-releases/), the MinIO Operator
-  requires 1.19 or later.
+- Kubernetes 1.30 or later, which this Operator requires.
 - MinIO Operator installed
 - `kubectl` access to your `k8s` cluster
-- [cert-manager](https://cert-manager.io/docs/installation/) 1.7.X or later installed
+- [cert-manager](https://cert-manager.io/docs/installation/) v1.13 or later installed (the fork's tests use v1.13.2)
 
 ```bash
-kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.7.2/cert-manager.yaml
+kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.13.2/cert-manager.yaml
 ```
 
 - Support for assigning public IPs for `LoadBalancer` type services, if you are deploying `MinIO` on `GKE`, `EKS`, `AKS`
   or any other major public cloud provider this functionality is included out of the box, if you are deploying this on a
-  bare metal `kubernetes` cluster you can use [metallb](https://metallb.universe.tf/), ie:
-
-```bash
-kubectl apply -f https://raw.githubusercontent.com/metallb/metallb/v0.12.1/manifests/namespace.yaml
-kubectl apply -f https://raw.githubusercontent.com/metallb/metallb/v0.12.1/manifests/metallb.yaml
-kubectl apply -f https://kind.sigs.k8s.io/examples/loadbalancer/metallb-configmap.yaml
-```
+  bare metal `kubernetes` cluster you can use [metallb](https://metallb.universe.tf/installation/), configured with
+  an address pool for your network.
 
 - [Nginx](https://docs.nginx.com/nginx-ingress-controller/) ingress controller installed
 
@@ -59,7 +52,6 @@ apiVersion: cert-manager.io/v1
 kind: ClusterIssuer
 metadata:
   name: letsencrypt-prod
-  namespace: cert-manager
 spec:
   acme:
     server: https://acme-v02.api.letsencrypt.org/directory

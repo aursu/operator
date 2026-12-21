@@ -10,13 +10,13 @@ using MinIO Operator.
 
 ## MinIO Tenant with AutoCert TLS
 
-MinIO Operator can automatically generate TLS secrets and mount these secrets to the MinIO, Console, and/or KES pods (
+MinIO Operator can automatically generate TLS secrets and mount these secrets to the MinIO and KES pods (
 enabled by default). To disable this, set the `requestAutoCert` field to `false`.
 
 You can deploy the pre-configured example by running the following command:
 
 ```$xslt
-kustomize examples/kustomization/base | kubectl apply -f -
+kustomize build examples/kustomization/base | kubectl apply -f -
 ```
 
 ## MinIO Tenant with Encryption enabled using Vault KMS
@@ -79,23 +79,23 @@ This example will deploy a MinIO tenant with TLS using certificates provided by 
 
   ```sh
     mkcert "minio.minio-tenant.svc.cluster.local"
-    mkcert "*.myminio.minio-tenant.svc.cluster.local"
+    mkcert "*.minio-tenant.svc.cluster.local"
     mkcert "*.myminio-hl.minio-tenant.svc.cluster.local"
   ```
 
-`MinIO` will use `*.minio-tenant.svc.cluster.local`, `*.myminio.minio-tenant.svc.cluster.local`
-and `*.myminio-hl.minio-tenant.svc.cluster.local` certificates for
-inter-node communication.
+`MinIO` will use the `minio.minio-tenant.svc.cluster.local` certificate for its service, the
+`*.myminio-hl.minio-tenant.svc.cluster.local` certificate for inter-node communication and the
+`*.minio-tenant.svc.cluster.local` certificate for bucket DNS (`<bucket>.minio-tenant.svc.cluster.local`).
 
 Create `kubernetes secrets`  based on the previous certificates
 
 ```$xslt
 kubectl create secret tls minio-tls-cert --key="minio.minio-tenant.svc.cluster.local-key.pem" --cert="minio.minio-tenant.svc.cluster.local.pem" -n minio-tenant
-kubectl create secret tls minio-buckets-cert --key="_wildcard.myminio.minio-tenant.svc.cluster.local-key.pem" --cert="_wildcard.myminio.minio-tenant.svc.cluster.local.pem" -n minio-tenant
+kubectl create secret tls minio-buckets-cert --key="_wildcard.minio-tenant.svc.cluster.local-key.pem" --cert="_wildcard.minio-tenant.svc.cluster.local.pem" -n minio-tenant
 kubectl create secret tls minio-hl-cert --key="_wildcard.myminio-hl.minio-tenant.svc.cluster.local-key.pem" --cert="_wildcard.myminio-hl.minio-tenant.svc.cluster.local.pem" -n minio-tenant
 
-# create a new secret for the operator certs
-kubectl create secret tls operator-ca-tls-minio-tls-cert --key="minio.minio-tenant.svc.cluster.local-key.pem" --cert="minio.minio-tenant.svc.cluster.local.pem" -n minio-tenant
+# let the Operator trust mkcert's CA (a secret in the Operator's namespace, name starting with operator-ca-tls-)
+kubectl create secret generic operator-ca-tls-mkcert --from-file=ca.crt="$(mkcert -CAROOT)/rootCA.pem" -n minio-operator
 ```
 
 You need to provide those `kubernetes secrets` in your Tenant `YAML` overlay using the `externalCertSecret` fields, ie:
@@ -110,10 +110,11 @@ You need to provide those `kubernetes secrets` in your Tenant `YAML` overlay usi
       type: kubernetes.io/tls
 ```
 
-You can deploy a preconfigured example by running the following command:
+No example in this repository carries these secrets: add the `externalCertSecret` block above to a copy of
+`examples/kustomization/base/tenant.yaml` (an overlay), then build and apply your overlay:
 
 ```$xslt
-kustomize build examples/kustomization/base | kubectl apply -f -
+kustomize build <your overlay> | kubectl apply -f -
 ```
 
 You can include all the certificates that you want in your Tenant and `MinIO` will serve them to its client
@@ -126,15 +127,15 @@ the user, the data will be encrypted at rest
 
 ### Prerequisites
 
-- Configure `Vault` the same way as in the first example
+- Configure `Vault` the same way as in "MinIO Tenant with Encryption enabled using Vault KMS"
 - Set the `app-role-id`, the `app-role-secret-id` and `key-prefix` in your KES configuration `YAML` file
 - Assuming your Tenant name is `myminio` and namespace is `tenant-kms-encrypted` create all the certificates and
   secrets as in the previous step
-- Generate new `KES` identity keypair (https://github.com/minio/kes), this is needed it for the authentication, `mTLS`
+- Generate new `KES` identity keypair (https://aursu.github.io/minio/kes/), this is needed for the authentication, `mTLS`
   between `MinIO` and `KES`:
 
   ```sh
-    kes tool identity new --key="./app.key" --cert="app.cert" app
+    kes identity new --key="./app.key" --cert="app.cert" app
   ```
 
 - Using the generated `app.key` and `app.cert` create a new kubernetes
@@ -150,28 +151,30 @@ the user, the data will be encrypted at rest
       type: kubernetes.io/tls
   ```
 
-- Calculate the `app.cert` identity using `KES`: `kes tool identity of app.cert`, copy the resulting hash and open your
-  KES configuration `YAML` (`kes-configuration-secret.yaml`) file and replace `${MINIO_KES_IDENTITY}` for
-  the `bda5d8b6531d2f3bcd64e5ec73841bcb23ecb57b19c5f814e491ea2b2088995c` string, you can
-  add additional identities using this array, ie:
+- Leave `${MINIO_KES_IDENTITY}` in your KES configuration `YAML` (`kes-configuration-secret.yaml`): the Operator
+  computes the identity of the client certificate (`app.cert`) and passes it to KES. To allow other identities as well,
+  add them to the policy's `identities` (`kes identity of app.cert` prints one), ie:
 
   ```$xslt
     policy:
       my-policy:
-        paths:
+        allow:
         - /v1/key/create/*
         - /v1/key/generate/*
         - /v1/key/decrypt/*
         identities:
+        - ${MINIO_KES_IDENTITY}
         - bda5d8b6531d2f3bcd64e5ec73841bcb23ecb57b19c5f814e491ea2b2088995c
   ```
 
 ### Getting Started
 
-You can deploy a pre-configured example by running the following command:
+The example `examples/kustomization/tenant-kes-encryption` does not set these certificates: add
+`externalClientCertSecret` (the `app.cert` secret) and `externalCertSecret` to its `tenant.yaml` in an overlay, then
+build and apply the overlay:
 
 ```$xslt
-kustomize build examples/kustomization/tenant-kes-encryption | kubectl apply -f -
+kustomize build <your overlay> | kubectl apply -f -
 ```
 
 ## MinIO Tenant with Services expose through NodePort

@@ -35,14 +35,13 @@ tenant:
     pullPolicy: IfNotPresent
   ###
   #
-  # An array of Kubernetes secrets to use for pulling images from a private ``image.repository``.
-  # Only one array element is supported at this time.
+  # A Kubernetes secret (``name: <secret>``) to use for pulling images from a private ``image.repository``.
   imagePullSecret: { }
   ###
   #
   # Specify `initContainers <https://kubernetes.io/docs/concepts/workloads/pods/init-containers/>`__ to perform setup or configuration tasks before the main Tenant pods starts.
   #
-  # Example of init container which waits for idenity provider to be reachable before starting MinIO Tenant:
+  # Example of init container which waits for identity provider to be reachable before starting MinIO Tenant:
   # 
   # .. code-block:: yaml
   #
@@ -64,8 +63,8 @@ tenant:
   initContainers: [ ]
   ###
   #
-  # Specify `sideCars <https://kubernetes.io/docs/concepts/workloads/pods/sidecar-containers/>`__.
-  # See https://github.com/aursu/operator/blob/master/docs/tenant_crd.adoc#sidecars
+  # Extra containers added to every MinIO pod (``sideCars.containers``, plain containers, not Kubernetes native sidecars).
+  # See https://github.com/aursu/operator/blob/master/docs/tenant_crd.adoc#k8s-api-github-com-minio-operator-pkg-apis-minio-min-io-v2-sidecars
   #
   sideCars: { }
   ###
@@ -75,7 +74,7 @@ tenant:
   scheduler: { }
   ###
   # Root key for dynamically creating a secret for use with configuring root MinIO User
-  # Specify the ``name`` and then a list of environment variables.
+  # Specify the ``name`` of the secret and the root user's ``accessKey`` and ``secretKey``.
   #
   # .. important::
   #
@@ -107,8 +106,8 @@ tenant:
     labels: { }
 
   ###
-  # If this variable is set to true, then enable the usage of an existing Kubernetes secret to set environment variables for the Tenant.
-  # The existing Kubernetes secret name must be placed under .tenant.configuration.name e.g. existing-minio-env-configuration
+  # With ``tenant.configSecret.existingSecret: true`` the chart uses an existing Kubernetes secret to set environment variables for the Tenant.
+  # Put the existing secret's name in ``tenant.configSecret.name``, e.g. existing-minio-env-configuration
   # The secret must contain a key ``config.env``.
   # The values should be a series of export statements to set environment variables for the Tenant.
   # For example:
@@ -215,13 +214,13 @@ tenant:
           type: RuntimeDefault
       ###
       #
-      # An array of `Topology Spread Constraints <https://kubernetes.io/docs/concepts/scheduling-eviction/topology-spread-constraints/>`__ to associate to Operator Console pods.
+      # An array of `Topology Spread Constraints <https://kubernetes.io/docs/concepts/scheduling-eviction/topology-spread-constraints/>`__ to associate to the MinIO pods of this pool.
       #
       # These settings determine the distribution of pods across worker nodes.
       topologySpreadConstraints: [ ]
       ###
       #
-      # The name of a custom `Container Runtime <https://kubernetes.io/docs/concepts/containers/runtime-class/>`__ to use for the Operator Console pods.
+      # The name of a custom `Container Runtime <https://kubernetes.io/docs/concepts/containers/runtime-class/>`__ to use for the MinIO pods of this pool.
       # runtimeClassName: ""
   ###
   # The mount path where Persistent Volumes are mounted inside Tenant container(s).
@@ -236,7 +235,8 @@ tenant:
   #    This can vastly increase operational complexity and may result in unpredictable data states.
   subPath: /data
   ###
-  # Configures a Prometheus-compatible scraping endpoint at the specified port.
+  # Adds ``prometheus.io/scrape``, ``port`` and ``protocol`` annotations to the Tenant object (not to its pods).
+  # MinIO serves its metrics on its API port either way; for pod discovery use ``poolsMetadata.annotations``.
   metrics:
     enabled: false
     port: 9000
@@ -272,14 +272,15 @@ tenant:
     # Enable automatic Kubernetes based `certificate generation and signing <https://kubernetes.io/docs/tasks/tls/managing-tls-in-a-cluster>`__
     requestAutoCert: true
     ###
-    # The minimum number of days to expiry before an alert for an expiring certificate is fired.
-    # In the below example, if a given certificate will expire in 7 days then expiration events will only be triggered 1 day before expiry
+    # Certificate expiry events fire only while fewer than this many whole days remain, and only in the fixed bands
+    # 10-29 days left (``CertificateExpiring``), 1-9 days left (``CertificateExpiryImminent``) and expired (``CertificateExpired``).
+    # With ``7`` the first event comes 6 days before expiry; with ``1``, only once the certificate has expired.
     # certExpiryAlertThreshold: 1
     ###
     # This field is used only when ``requestAutoCert: true``.
     # Use this field to set CommonName for the auto-generated certificate. 
     # MinIO defaults to using the internal Kubernetes DNS name for the pod
-    # The default DNS name format is typically ``*.minio.default.svc.cluster.local``.
+    # The default DNS name format is ``*.<tenant>-hl.<namespace>.svc.cluster.local``.
     #
     # See `Operator CRD: CertificateConfig <https://aursu.github.io/minio/reference/operator-crd.html#certificateconfig>`__
     certConfig: { }
@@ -291,7 +292,7 @@ tenant:
     domains: { }
     enableSFTP: false
   ###
-  # Array of objects describing one or more buckets to create during tenant provisioning.
+  # Deprecated. Array of objects describing one or more buckets to create during tenant provisioning.
   # Example:
   # 
   # .. code-block:: yaml
@@ -301,7 +302,7 @@ tenant:
   #      region: us-east-1        # optional
   buckets: [ ]
   ###
-  # Array of Kubernetes secrets from which the Operator generates MinIO users during tenant provisioning.
+  # Deprecated. Array of Kubernetes secrets from which the Operator generates MinIO users during tenant provisioning.
   # Each element in the array is an object consisting of a key-value pair ``name: <string>``, where the ``<string>`` references an opaque Kubernetes secret.
   # Each secret should specify the ``CONSOLE_ACCESS_KEY`` and ``CONSOLE_SECRET_KEY`` as the access key and secret key for that user.
   # The Operator creates each user with the ``consoleAdmin`` policy by default. You can change the assigned policy after the Tenant starts.
@@ -320,7 +321,6 @@ tenant:
   ###
   # `Startup Probe <https://kubernetes.io/docs/tasks/configure-pod-container/configure-liveness-readiness-startup-probes/>`__ for monitoring container startup. 
   # Tenant pods will be restarted if the probe fails.
-  # Refer 
   startup: { }
   ###
   # The `Lifecycle hooks <https://kubernetes.io/docs/concepts/containers/container-lifecycle-hooks/>`__ for container.
@@ -346,7 +346,7 @@ tenant:
   #
   # - Specify ``json`` for JSON-formatted logs.
   # - Specify ``anonymous`` for anonymized logs.
-  # - Specify ``quiet`` to supress logging.
+  # - Specify ``quiet`` to suppress logging.
   #
   # An example of JSON-formatted logs is as follows:
   #
@@ -360,7 +360,7 @@ tenant:
   # services created by the operator.
   serviceMetadata: { }
   ###
-  # Add environment variables to be set in MinIO container (https://github.com/minio/minio/tree/master/docs/config)
+  # Add environment variables to be set in MinIO container (https://github.com/aursu/minio/tree/master/docs/config)
   env: [ ]
   ###
   # PriorityClassName indicates the Pod priority and hence importance of a Pod relative to other Pods.
@@ -386,7 +386,7 @@ tenant:
   # The ``name`` field must correspond to an entry in the ``additionalVolumes`` array.
   additionalVolumeMounts: [ ]
   # Define configuration for KES (stateless and distributed key-management system)
-  # Refer https://github.com/minio/kes
+  # Refer https://aursu.github.io/minio/kes/
   #kes:
   #  ## Image field:
   #  # Image from tag (original behavior), for example:
@@ -484,9 +484,9 @@ tenant:
   #      type: RuntimeDefault
 
   ###
-  # Customize sideCars, as defined in https://aursu.github.io/minio/reference/operator-crd.html#sidecars
-  #sideCars:
-  #  resources: { }
+  # ``sideCars.resources`` sets the resources of the Operator's init and sidecar containers in the MinIO pods.
+  # Set it in the ``sideCars`` key above, not in a second ``sideCars`` key; see
+  # https://aursu.github.io/minio/reference/operator-crd.html#sidecars
 
 ###
 # Configures `Ingress <https://kubernetes.io/docs/concepts/services-networking/ingress/>`__ for the Tenant S3 API and Console.

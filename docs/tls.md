@@ -1,4 +1,4 @@
-# MinIO TLS Configuration [![Slack](https://slack.min.io/slack?type=svg)](https://slack.min.io)
+# MinIO TLS Configuration
 
 This document explains how to enable TLS on MinIO pods.
 
@@ -10,7 +10,7 @@ To enable automatic CSR generation on Tenant, set `requestAutoCert` field in the
 
 - commonName: By default this is set to a wild card domain name as per [Kubernetes StatefulSet Pod Identity](https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/#pod-identity). Set it any other value as per your requirements.
 
-- organizationName: By default set to list `["system:nodes"]`. Change it to a list with the name of your organization, e.g., `organizationName: [my-org]`.
+- organizationName: By default set to list `["system:nodes"]`. The default signer, `kubernetes.io/kubelet-serving`, accepts only this value; change it only together with a signer that accepts another organization (`MINIO_OPERATOR_CSR_SIGNER_NAME`, [env-variables.md](env-variables.md)).
 
 - dnsNames: By default set to a list of all pod DNS names that are part of current Tenant. Any value added under this section will be appended to the list of existing pod DNS names.
 

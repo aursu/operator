@@ -2,7 +2,7 @@
 
 **Native IAM Authentication for Kubernetes.**
 
-> ⚠️ This feature is an Beta release starting Operator v6.x, was released in Beta on Operator v5.x
+> ⚠️ This feature is a Beta release starting Operator v6.x, was released in Beta on Operator v5.x
 
 MinIO Operator offers support
 for [Secure Tokens](https://aursu.github.io/minio/developers/security-token-service.html) (a.k.a. STS) which

@@ -8,7 +8,7 @@ Each example in this folder contains an example using a different SDK on how to 
 
 ## TLS
 
-The STS functionality works only with TLS configured. We can request certificates automatically, but additional you can
+The STS functionality works only with TLS configured. We can request certificates automatically, but additionally you can
 use `cert-manager` or bring your own certificates.
 
 # Installation
@@ -65,7 +65,17 @@ To install the sample application, which uses the Go SDK, run:
 kubectl apply -k examples/kustomization/sts-example/
 ```
 
-To use a specfic SDK, use any of the following:
+The sample applications run images `miniodev/operator-sts-example:<target>` that this repository builds; no registry
+serves them. Build the one you need and load it into the cluster's nodes (with kind: `kind load docker-image`) or push
+it to a registry they pull from:
+
+```shell
+make -C examples/kustomization/sts-example/sample-clients miniosdkgo
+```
+
+The targets are `miniosdkgo`, `miniosdkjava`, `miniosdkpython`, `awssdkpython` and `miniosdkdotnet`.
+
+To use a specific SDK, use any of the following:
 
 ### Go
 
@@ -89,12 +99,6 @@ kubectl apply -k examples/kustomization/sts-example/sample-clients/minio-sdk/pyt
 
 ```shell
 kubectl apply -k examples/kustomization/sts-example/sample-clients/aws-sdk/python
-```
-
-### Javascript
-
-```shell
-kubectl apply -k examples/kustomization/sts-example/sample-clients/minio-sdk/javascript
 ```
 
 ### .NET
