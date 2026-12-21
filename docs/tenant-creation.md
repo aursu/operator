@@ -13,16 +13,19 @@ We have a base tenant example that can be used to create a tenant. The base tena
 the `examples/kustomization/base` directory and can be used like:
 
 ```shell
-kubectl apply -k github.com/aursu/operator/examples/kustomization/base
+kubectl apply -k 'github.com/aursu/operator/examples/kustomization/base?ref=<release>'
 ```
 
+Replace `<release>` with the installed Operator release, for example `v7.1.1-aursu.17`; without `?ref=` the example
+comes from `master`.
+
 This will create a tenant with the name `myminio` in the namespace `minio-tenant`. The tenant will have 4 servers and 4
-drives per server (16 drives in total) with a total capacity of 16Ti. The tenant will use the default storage class for
-storage.
+drives per server (16 drives in total) with a total capacity of 16Ti. The tenant asks for the storage class `standard`; patch
+`spec.pools[].volumeClaimTemplate.spec.storageClassName` to use another one.
 
 It is possible to customize the tenant by creating a `kustomization.yaml` and using the example tenant as a base.
 
-For example, to use a particular version of MinIO in your tenant and not the one the Operator is defaulting to, you can
+For example, to use a different MinIO image than the example's, you can
 create a `kustomization.yaml` like:
 
 ```yaml
@@ -32,7 +35,7 @@ kind: Kustomization
 namespace: minio-tenant
 
 resources:
-  - github.com/aursu/operator/examples/kustomization/base
+  - github.com/aursu/operator/examples/kustomization/base?ref=<release>
 
 patches:
   - path: tenant.yaml
@@ -63,8 +66,8 @@ kubectl apply -k .
 
 You can create a single static YAML file containing an example tenant as shown below:
 
-```yaml
-kubectl kustomize github.com/aursu/operator/examples/kustomization/base > minio-tenant.yaml
+```shell
+kubectl kustomize 'github.com/aursu/operator/examples/kustomization/base?ref=<release>' > minio-tenant.yaml
 ```
 
 The YAML will have all the necessary fields to create a tenant. You can then apply the YAML to create the tenant:

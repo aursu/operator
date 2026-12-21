@@ -253,6 +253,12 @@ existing tenant.
 
 # Upgrade MinIO Operator via Helm Charts
 
+> **Fork:** this is upstream's procedure for taking a Kustomize installation over with Helm. It relabels
+> only the Tenant CRD, while the chart also renders `policybindings.sts.min.io`, and the Kustomize Deployment's selector
+> (`name: minio-operator`) differs from the chart's, which a Deployment cannot change. The fork does not cover switching
+> the installation method ([fork/upgrade.md](fork/upgrade.md), "1.5 The Operator's installation"): upgrade with the
+> method you installed with.
+
 Make sure your current version of the `tenants.minio.min.io` `CRD` includes the necessary `labels` and `annotations`
 for `Helm`
 to perform the upgrade:

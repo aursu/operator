@@ -122,3 +122,4 @@ A release `v7.1.1-aursu.<N>` is a pull request, then a tag; the tag starts
 | 68 | [weekly cleanup of the untagged package versions](notes/68-ghcr-cleanup.md) |
 | 69 | [the CRD reference with status, generated and checked in CI](notes/69-crd-reference-status.md) |
 | 70 | [default MinIO image aursu.19](notes/70-default-minio-aursu19.md) |
+| 71 | [the Operator's own documents checked against the code](notes/71-docs-audit.md) |

@@ -11,7 +11,7 @@
 with Amazon S3 cloud storage service. Use MinIO to build high performance infrastructure for machine learning, analytics
 and application data workloads.
 
-For more detailed documentation please visit [here](https://docs.minio.io/)
+For more detailed documentation please visit [here](https://aursu.github.io/minio/)
 
 Introduction
 ------------

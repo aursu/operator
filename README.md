@@ -37,8 +37,6 @@ MinIO Tenant deployed into Kubernetes:
 
 ![Tenant Architecture](docs/images/architecture.png)
 
-MinIO provides multiple methods for accessing and managing the MinIO Tenant:
-
 # Deploy the MinIO Operator and Create a Tenant
 
 This procedure installs the MinIO Operator and creates a 4-node MinIO Tenant for supporting object storage operations in
@@ -67,9 +65,10 @@ kubectl create namespace minio-tenant
 The MinIO Kubernetes Operator automatically generates Persistent Volume Claims (`PVC`) as part of deploying a MinIO
 Tenant.
 
-The plugin defaults to creating each `PVC` with the `default`
-Kubernetes [`Storage Class`](https://kubernetes.io/docs/concepts/storage/storage-classes/). If the `default` storage
-class cannot support the generated `PVC`, the tenant may fail to deploy.
+The Operator creates each `PVC` from the pool's `volumeClaimTemplate`. Without a `storageClassName` there, the `PVC`
+uses the cluster's default
+[`Storage Class`](https://kubernetes.io/docs/concepts/storage/storage-classes/); the example used below asks for the
+class `standard`. If the storage class cannot support the generated `PVC`, the tenant may fail to deploy.
 
 MinIO Tenants *require* that the `StorageClass` sets `volumeBindingMode` to `WaitForFirstConsumer`. The
 default `StorageClass` may use the `Immediate` setting, which can cause complications during `PVC` binding. MinIO
@@ -89,11 +88,10 @@ volumeBindingMode: WaitForFirstConsumer
 
 ### Tenant Persistent Volumes
 
-The MinIO Operator generates one Persistent Volume Claim (PVC) for each volume in the tenant *plus* two PVC to support
-collecting Tenant Metrics and logs. The cluster *must* have
+The MinIO Operator generates one Persistent Volume Claim (PVC) for each volume in the tenant. The cluster *must* have
 sufficient [Persistent Volumes](https://kubernetes.io/docs/concepts/storage/persistent-volumes/) that meet the capacity
 requirements of each PVC for the tenant to start correctly. For example, deploying a Tenant with 16 volumes requires
-18 (16 + 2). If each PVC requests 1TB capacity, then each PV must also provide *at least* 1TB of capacity.
+16. If each PVC requests 1TB capacity, then each PV must also provide *at least* 1TB of capacity.
 
 MinIO recommends using the [MinIO DirectPV Driver](https://github.com/minio/directpv) to automatically provision
 Persistent Volumes from locally attached drives. This procedure assumes MinIO DirectPV is installed and configured.
@@ -146,7 +144,7 @@ performance:
 
 The standard `kubectl` tool ships with support
 for [kustomize](https://kubernetes.io/docs/tasks/manage-kubernetes-objects/kustomization/) out of the box, so you can
-use that to install MiniO Operator. Replace `<release>` with the newest
+use that to install MinIO Operator. Replace `<release>` with the newest
 `v7.1.1-aursu.<N>` [tag](https://github.com/aursu/operator/tags):
 
 ```sh
@@ -154,7 +152,7 @@ kubectl apply --server-side -k 'github.com/aursu/operator?ref=<release>'
 ```
 
 Server-side apply is recommended for the large Tenant CRD, not required
-([fork/install.md](fork/install.md), "Requirements"). Helm and Argo CD:
+([fork/install.md](fork/install.md), "The Application"). Helm and Argo CD:
 [fork/install.md](fork/install.md).
 
 Run the following command to verify the status of the Operator:
@@ -168,14 +166,18 @@ The output resembles the following:
 ```sh
 NAME                              READY   STATUS    RESTARTS   AGE
 minio-operator-69fd675557-lsrqg   1/1     Running   0          99s
+minio-operator-69fd675557-x7m2p   1/1     Running   0          99s
 ```
+
+The Operator runs two replicas on different nodes; one of them leads. On a one-node cluster the second replica stays
+`Pending`.
 
 ### 2) Build the Tenant Configuration
 
 We provide a variety of examples for creating MinIO Tenants in the `examples` directory. The following example creates a
 4-node MinIO Tenant with 4 volumes per node:
 
-```yaml
+```sh
 kubectl apply -k 'github.com/aursu/operator/examples/kustomization/base?ref=<release>'
 ```
 
@@ -193,15 +195,15 @@ resembles the following:
 
 ```sh
 NAME                             TYPE            CLUSTER-IP        EXTERNAL-IP   PORT(S)      
-minio                            LoadBalancer    10.104.10.9       <pending>     443:31834/TCP
-myminio-console           LoadBalancer    10.104.216.5      <pending>     9443:31425/TCP
-myminio-hl                ClusterIP       None              <none>        9000/TCP
+minio                            ClusterIP       10.104.10.9       <none>        443/TCP
+myminio-console                  ClusterIP       10.104.216.5      <none>        9443/TCP
+myminio-hl                       ClusterIP       None              <none>        9000/TCP
 ```
 
 Applications *internal* to the Kubernetes cluster should use the `minio` service for performing object storage
 operations on the Tenant.
 
-Administrators of the Tenant should use the `minio-tenant-1-console` service to access the MinIO Console and manage the
+Administrators of the Tenant should use the `myminio-console` service to access the MinIO Console and manage the
 Tenant, such as provisioning users, groups, and policies for the Tenant.
 
 MinIO Tenants deploy with TLS enabled by default, where the MinIO Operator uses the
@@ -222,7 +224,8 @@ For applications *external* to the Kubernetes cluster, you must configure
 [Ingress](https://kubernetes.io/docs/concepts/services-networking/ingress/) or a
 [Load Balancer](https://kubernetes.io/docs/concepts/services-networking/service/#loadbalancer) to
 expose the MinIO Tenant services. Alternatively, you can use the `kubectl port-forward` command
-to temporarily forward traffic from the local host to the MinIO Tenant.
+to temporarily forward traffic from the local host to the MinIO Tenant. With `spec.exposeServices` the Operator makes
+the `minio` and console services of type `LoadBalancer`.
 
 # License
 
@@ -232,15 +235,15 @@ Use of MinIO Operator is governed by the GNU AGPLv3 or later, found in the [LICE
 
 [MinIO Hybrid Cloud Storage Documentation](https://aursu.github.io/minio/)
 
-- [Deploy MinIO Operator on Kubernetes](https://aursu.github.io/minio/operations/deployments/installation.html)
-- [Deploy a MinIO Tenant using the MinIO Plugin](https://aursu.github.io/minio/operations/deployments/k8s-deploy-minio-tenant-on-kubernetes.html)
+- [Deploy MinIO Operator on Kubernetes](https://aursu.github.io/minio/operations/deployments/k8s-deploy-minio-on-kubernetes.html)
+- [Deploy a MinIO Tenant](https://aursu.github.io/minio/operations/deployments/k8s-deploy-minio-tenant-on-kubernetes.html)
 - [Configure TLS/SSL for MinIO Tenants](https://aursu.github.io/minio/operations/network-encryption.html)
 
 [Github Resources](https://github.com/aursu/operator/blob/master/docs/)
 
 - [Examples for MinIO Tenant Settings](https://github.com/aursu/operator/blob/master/docs/examples.md)
 - [Custom Hostname Discovery](https://github.com/aursu/operator/blob/master/docs/custom-name-templates.md)
-- [Apply PodSecurityPolicy](https://github.com/aursu/operator/blob/master/docs/pod-security-policy.md)
+- [PodSecurityPolicy (upstream history; removed in Kubernetes 1.25)](https://github.com/aursu/operator/blob/master/docs/pod-security-policy.md)
 - [Deploy MinIO Tenant with KES](https://github.com/aursu/operator/blob/master/docs/kes.md)
 - [Tenant API Documentation](docs/tenant_crd.adoc)
 - [Policy Binding API Documentation](docs/policybinding_crd.adoc)

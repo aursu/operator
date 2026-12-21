@@ -1,8 +1,8 @@
 # Configuring Sidecars for a Tenant
 
-This document explains how to enable configure sidecars for your MinIO Tenant.
+This document explains how to configure sidecars for your MinIO Tenant.
 
-Sidecars are containers that run in the same pod as the MinIO container, this makes it so they run together on the same machine and have the ability to community with each other over `localhost`.
+Sidecars are containers that run in the same pod as the MinIO container, this makes it so they run together on the same machine and have the ability to communicate with each other over `localhost`.
 
 ## Getting Started
 
@@ -32,4 +32,4 @@ The following example configures a warp container to run in the same pod as the 
 
 **Note:** the MinIO Service for the tenant won't expose the ports added in the sidecar. It's up to the user to expose these ports with their own services.
 
-A complete list of values is available [here](tenant_crd.adoc##sidecars) in the API reference.
+A complete list of values is available [here](tenant_crd.adoc#k8s-api-github-com-minio-operator-pkg-apis-minio-min-io-v2-sidecars) in the API reference.

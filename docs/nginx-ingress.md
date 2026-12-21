@@ -1,4 +1,4 @@
-# Ingress Configuration [![Slack](https://slack.min.io/slack?type=svg)](https://slack.min.io)
+# Ingress Configuration
 
 Ingress exposes HTTP and HTTPS routes from outside the cluster to services within the cluster. Traffic routing is
 controlled by rules defined on the Ingress resource. This document explains how to enable Ingress for a MinIO Tenant
@@ -9,7 +9,7 @@ using the [Nginx Ingress Controller](https://kubernetes.github.io/ingress-nginx/
 ### Prerequisites
 
 - MinIO Operator up and running as explained in
-  the [document here](https://aursu.github.io/minio/operations/deployments/installation.html).
+  the [document here](../fork/install.md).
 - Nginx Ingress Controller installed and running as
   explained [here](https://kubernetes.github.io/ingress-nginx/deploy/).
 - Network routing rules that enable external client access to Kubernetes worker nodes. For example, this tutorial
@@ -21,12 +21,14 @@ Create the MinIO tenant if one does not already exist.
 See [Deploy a MinIO Tenant using the MinIO Operator](https://aursu.github.io/minio/operations/deployments/k8s-deploy-minio-tenant-on-kubernetes.html).
 
 The following example deploys a MinIO Tenant with 4 servers and 16 volumes in total and a total capacity of 16 Terabytes
-into the `minio-tenant` namespace using the default Kubernetes storage class. Change these values as appropriate for
+into the `minio-tenant` namespace using the storage class `standard`. Change these values as appropriate for
 your requirements.
 
 ```sh
-kubectl apply -k github.com/aursu/operator/examples/kustomization/base
+kubectl apply -k 'github.com/aursu/operator/examples/kustomization/base?ref=<release>'
 ```
+
+Replace `<release>` with the Operator release, for example `v7.1.1-aursu.17`.
 
 ### TLS Certificate
 
@@ -41,11 +43,11 @@ using the below commands.
   throughout this procedure.
 
 - If specifying a certificate signed by your preferred CA, perform only the `kubectl create` command, replacing the
-  values for `--key` and `-cert` with your TLS `.key` and `.cert` files respectively.
+  values for `--key` and `--cert` with your TLS `.key` and `.cert` files respectively.
 
 ```sh
 openssl req -x509 -nodes -days 365 -newkey rsa:2048 -keyout tls.key -out tls.cert -subj "/CN=minio.example.com/O=minio.example.com"
-kubectl create secret tls nginx-tls --key  tls.key --cert tls.cert -n tenant1-ns
+kubectl create secret tls nginx-tls --key  tls.key --cert tls.cert -n minio-tenant
 ```
 
 *Note*: Using self-signed certificates may prevent client applications which require strict TLS validation and trust
@@ -54,8 +56,8 @@ Tenant.
 
 ### Create Ingress Rule
 
-Use the `kubectl apply -f ingress.yaml -n tenant1-ns` using the example YAML file below to create the Ingress object in
-the `tenant1-ns` namespace. Once created successfully, you should be able to access the MinIO Tenant from clients
+Use the `kubectl apply -f ingress.yaml -n minio-tenant` using the example YAML file below to create the Ingress object in
+the `minio-tenant` namespace. Once created successfully, you should be able to access the MinIO Tenant from clients
 outside the Kubernetes cluster using the specified hostname on the domain specified in the rule.
 
 ```yaml
@@ -63,7 +65,7 @@ apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: ingress-minio
-  namespace: tenant1-ns
+  namespace: minio-tenant
   annotations:
     kubernetes.io/ingress.class: "nginx"
     ## Remove if using CA signed certificate
@@ -102,7 +104,7 @@ apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: ingress-console
-  namespace: tenant1-ns
+  namespace: minio-tenant
   annotations:
     kubernetes.io/ingress.class: "nginx"
     ## Remove if using CA signed certificate
@@ -127,17 +129,17 @@ spec:
             pathType: Prefix
             backend:
               service:
-                name: api-mgmt-console
+                name: myminio-console
                 port:
                   number: 9443
 ```
 
-### Replication configuration:
+### Timeouts
 
 Ingress by default may time out connections before an operation completes.
 This is common with slower setups (network/drives) or poor operational practices (many objects in one prefix, flat organization). 
 You can set a timeout value that is above what your cluster requires on average to complete an operation to address the above issue.
-Place the following nginx annotations in the ingress configuration under `metadata.anotations`:
+Place the following nginx annotations in the ingress configuration under `metadata.annotations`:
 
 * `nginx.ingress.kubernetes.io/proxy-read-timeout`: Controls how long the NGINX load balancer waits for a response from the backend.
 
@@ -150,7 +152,7 @@ apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: ingress-minio
-  namespace: tenant1-ns
+  namespace: minio-tenant
   annotations:
     kubernetes.io/ingress.class: "nginx"
     ## Remove if using CA signed certificate
