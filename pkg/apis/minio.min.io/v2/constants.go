@@ -65,13 +65,14 @@ const ZoneLabel = "v1.min.io/zone"
 // Revision is applied to all statefulsets
 const Revision = "min.io/revision"
 
-// RestartsAnnotation on a Tenant chooses who restarts its pods after a change
-// of the pod template. Absent: the Operator, with the pool StatefulSets on
-// OnDelete (fork note 22). RestartsStatefulSet: the StatefulSet controller,
-// one pod at a time, with RollingUpdate.
+// RestartsAnnotation chose, up to v7.1.1-aursu.17, who restarted a tenant's
+// pods after a change of the pod template: with RestartsStatefulSet the
+// StatefulSet controller (RollingUpdate) instead of the Operator. The
+// Operator now always restarts the pods itself (fork notes 22, 73); it reads
+// the annotation only to warn that it has no effect.
 const RestartsAnnotation = "v1.min.io/restarts"
 
-// RestartsStatefulSet is the value of RestartsAnnotation that keeps
+// RestartsStatefulSet is the value of RestartsAnnotation that asked for
 // RollingUpdate.
 const RestartsStatefulSet = "statefulset"
 

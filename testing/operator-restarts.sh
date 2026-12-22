@@ -29,9 +29,9 @@
 #   - a pool removed after its decommission: the remaining servers restart
 #     once, together, without it, and only then is its StatefulSet deleted
 #     (fork note 30);
-#   - v1.min.io/restarts: statefulset goes back to RollingUpdate, where the
-#     StatefulSet rolls an image change (MinIO's in-place update is gone,
-#     fork note 33).
+#   - v1.min.io/restarts: statefulset has no effect: a Warning event, the
+#     StatefulSets stay on OnDelete and no pod is re-created (the StatefulSet
+#     restart mode is gone, fork note 73).
 # This script requires: kubectl, kind, jq.
 
 SCRIPT_DIR=$(dirname "$0")
@@ -371,29 +371,25 @@ function main() {
   echo "* A pool removed: decommissioned, then the remaining servers restart without it"
   remove_second_pool
 
-  echo "* v1.min.io/restarts: statefulset goes back to RollingUpdate"
+  echo "* v1.min.io/restarts: statefulset has no effect"
+  local uids_before
+  uids_before=$(pods_uids)
   try kubectl -n "$namespace" annotate tenant "$tenant" v1.min.io/restarts=statefulset
   for _ in $(seq 1 60); do
-    if kubectl -n "$namespace" get statefulsets -l "$tenant_selector" -o jsonpath='{.items[*].spec.updateStrategy.type}' |
-      grep -qx 'RollingUpdate'; then
+    if kubectl -n "$namespace" get events --field-selector reason=RestartsAnnotationIgnored -o name | grep -q .; then
       break
     fi
     sleep 2
   done
-  kubectl -n "$namespace" get statefulsets -l "$tenant_selector" -o jsonpath='{.items[*].spec.updateStrategy.type}' |
-    grep -qx 'RollingUpdate' || die "the StatefulSet did not go back to RollingUpdate"
-  check_tenant_status "$namespace" "$tenant"
-  # The restart target is removed with the strategy: left there, the Operator
-  # would update the StatefulSets in every sync.
-  if kubectl -n "$namespace" get statefulsets -l "$tenant_selector" \
-    -o jsonpath='{range .items[*]}{.metadata.annotations.v1\.min\.io/restart-target}{"\n"}{end}' | grep -q .; then
-    die "a StatefulSet still carries v1.min.io/restart-target"
+  kubectl -n "$namespace" get events --field-selector reason=RestartsAnnotationIgnored -o name | grep -q . ||
+    die "no RestartsAnnotationIgnored event"
+  # a few syncs later nothing has changed
+  sleep 20
+  if kubectl -n "$namespace" get statefulsets -l "$tenant_selector" -o jsonpath='{.items[*].spec.updateStrategy.type}' |
+    tr ' ' '\n' | grep -qvx 'OnDelete'; then
+    die "a StatefulSet left OnDelete"
   fi
-
-  echo "* RollingUpdate path: the StatefulSet rolls an image change"
-  try kubectl -n "$namespace" patch tenant "$tenant" --type=merge \
-    -p "{\"spec\":{\"image\":\"${TEST_MINIO_REPOSITORY}:${TEST_MINIO_TAG}\"}}"
-  wait_pods_image "${TEST_MINIO_REPOSITORY}:${TEST_MINIO_TAG}" 4
+  [[ $(pods_uids) == "$uids_before" ]] || die "pods were re-created after the annotation"
   check_tenant_status "$namespace" "$tenant"
 
   restart_events

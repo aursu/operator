@@ -29,11 +29,10 @@ package controller
 // has just found its spec already as the Tenant wants it (the update it sent
 // did not change the object's generation), its replica count is the Tenant's,
 // and its pod template carries no label the create path would not set again.
-// With the StatefulSet restart mode a pending template change (a new image, a
-// new sidecar) is applied first by the normal update; the policy follows on
-// the next sync. With Operator-driven restarts updatePools writes no template
-// (syncRestarts does, after the pre-pull and the configuration check), so the
-// StatefulSet is re-created at once. The create path gives it the template of
+// For the KES StatefulSet a pending template change is applied first by the
+// normal update; the policy follows on the next sync. For a pool updatePools
+// writes no template (syncRestarts does, after the pre-pull and the
+// configuration check), so the StatefulSet is re-created at once. The create path gives it the template of
 // the StatefulSet it replaces, read from the newest ControllerRevision the
 // deleted one left behind (recreatedTemplate), not the Tenant's: a pod the
 // StatefulSet controller creates again before the restart (a drain, a

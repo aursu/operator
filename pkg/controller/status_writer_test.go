@@ -144,7 +144,7 @@ func TestUpdatePoolStatusKeepsTheChangeOnAConflict(t *testing.T) {
 	// the caller's stale copy, with a pool entry added and the fields the
 	// decommission sets with it
 	tenant.Status.Pools = append(tenant.Status.Pools, miniov2.PoolStatus{SSName: "t1-pool-0", State: miniov2.PoolCreated})
-	tenant.Status.CurrentState = StatusRestartingMinIO
+	tenant.Status.CurrentState = StatusRestartingPods
 	now := metav1.Now()
 	tenant.Status.WaitingOnReady = &now
 	if _, err := c.updatePoolStatus(ctx, tenant); err != nil {
@@ -157,7 +157,7 @@ func TestUpdatePoolStatusKeepsTheChangeOnAConflict(t *testing.T) {
 	if len(got.Status.Pools) != 1 || got.Status.Pools[0].SSName != "t1-pool-0" {
 		t.Errorf("pools %+v: the caller's pool entry is lost", got.Status.Pools)
 	}
-	if got.Status.CurrentState != StatusRestartingMinIO || got.Status.WaitingOnReady == nil {
+	if got.Status.CurrentState != StatusRestartingPods || got.Status.WaitingOnReady == nil {
 		t.Errorf("state %q, waiting on ready %v: the caller's other fields are lost", got.Status.CurrentState, got.Status.WaitingOnReady)
 	}
 	if got.Status.HealthStatus != miniov2.HealthStatusGreen {

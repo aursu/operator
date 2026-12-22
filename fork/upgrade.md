@@ -356,14 +356,16 @@ What follows:
    with a probe on the MinIO container, holds this step (`status.restart.phase`
    `Blocked`, see 1.3).
 
-With `v1.min.io/restarts: statefulset` on a Tenant the StatefulSet keeps
-`RollingUpdate`: it replaces the pods one at a time, and step 2.4 shortens the
-window as before.
+Up to `v7.1.1-aursu.17`, `v1.min.io/restarts: statefulset` on a Tenant kept
+`RollingUpdate`. The annotation no longer has an effect: the Operator restarts the
+pods itself and says so once with a Warning event `RestartsAnnotationIgnored`
+([note 73](notes/73-remove-statefulset-restart-mode.md)).
 
 ### 2.4 Restart all pods at once
 
-The Operator does this itself (2.3); this step is only for a tenant with
-`v1.min.io/restarts: statefulset`.
+The Operator does this itself (2.3). This step was for a tenant with
+`v1.min.io/restarts: statefulset` on `v7.1.1-aursu.17` or earlier, and for the
+upgrades between early releases of this fork below that refer to it.
 
 Once the Operator has updated the tenant's StatefulSets - every StatefulSet shows
 the new `podManagementPolicy` (2.2) and its `updateRevision` is not the
@@ -826,9 +828,10 @@ What concerns the tenant's configuration, and so this Operator:
   before its servers go away; until then lifecycle "expire all versions" and batch
   expiry fail. With Operator-driven restarts (the default) the Operator deletes the
   pool's StatefulSet only once every remaining server runs without it ([note
-  30](notes/30-review-02-fixes.md)). With `v1.min.io/restarts: statefulset` it
-  asks the servers to restart and deletes the StatefulSet at once: check that the
-  remaining servers restarted before you rely on expiry.
+  30](notes/30-review-02-fixes.md)). Up to `v7.1.1-aursu.17`, with
+  `v1.min.io/restarts: statefulset`, it asked the servers to restart and deleted
+  the StatefulSet at once: there, check that the remaining servers restarted before
+  you rely on expiry.
 - **The release image's credentials** change does not concern a tenant: the
   Operator refuses a tenant without a root user and password and gives them to
   the servers through `config.env`. A missing `/run/secrets/access_key` in the pod

@@ -1231,7 +1231,7 @@ TenantStatus is the status for a Tenant resource
 |*`currentState`* __string__ 
 |The step of its work on the tenant that the Operator last reached, in
 words, for example `Provisioning MinIO Statefulset`, `Waiting for
-Tenant to be healthy` or `Updating MinIO Version`; `Initialized` once
+Tenant to be healthy` or `Restarting MinIO Pods`; `Initialized` once
 every step is done. The Operator writes it when it changes.
 
 |*`availableReplicas`* __integer__ 

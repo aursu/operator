@@ -49,7 +49,7 @@ func TestCheckForPoolDecommissionByOperator(t *testing.T) {
 	tenant := twoPoolTenant()
 	kube := fake.NewSimpleClientset(&appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "t1-pool-1", Namespace: "ns"}})
 	c := &Controller{kubeClientSet: kube, minioClientSet: miniofake.NewSimpleClientset(tenant.DeepCopy()), recorder: record.NewFakeRecorder(10)}
-	got, removed, err := c.checkForPoolDecommission(context.Background(), "ns/t1", tenant, nil)
+	got, removed, err := c.checkForPoolDecommission(context.Background(), "ns/t1", tenant)
 	if err != nil {
 		t.Fatal(err)
 	}

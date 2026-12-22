@@ -124,8 +124,9 @@ func TestSidecarReadinessProbe(t *testing.T) {
 	}
 }
 
-// The pool StatefulSets are on OnDelete unless the Tenant keeps RollingUpdate
-// with the restarts annotation (fork note 22).
+// The pool StatefulSets are on OnDelete: the Operator restarts the pods
+// (fork note 22). The restarts annotation of older Operators no longer keeps
+// RollingUpdate (fork note 73).
 func TestNewPoolUpdateStrategy(t *testing.T) {
 	t.Setenv(SidecarImageEnv, "example.com/operator-sidecar:test")
 	for _, tt := range []struct {
@@ -134,7 +135,7 @@ func TestNewPoolUpdateStrategy(t *testing.T) {
 		want        appsv1.StatefulSetUpdateStrategyType
 	}{
 		{"default", nil, appsv1.OnDeleteStatefulSetStrategyType},
-		{"statefulset", map[string]string{miniov2.RestartsAnnotation: miniov2.RestartsStatefulSet}, ""},
+		{"statefulset", map[string]string{miniov2.RestartsAnnotation: miniov2.RestartsStatefulSet}, appsv1.OnDeleteStatefulSetStrategyType},
 		{"other value", map[string]string{miniov2.RestartsAnnotation: "operator"}, appsv1.OnDeleteStatefulSetStrategyType},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

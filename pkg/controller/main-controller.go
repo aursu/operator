@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	kubeinformers "k8s.io/client-go/informers"
@@ -103,13 +104,10 @@ const (
 	StatusWaitingMinIOCert           = "Waiting for MinIO TLS Certificate"
 	StatusWaitingMinIOClientCert     = "Waiting for MinIO TLS Client Certificate"
 	StatusWaitingKESCert             = "Waiting for KES TLS Certificate"
-	StatusUpdatingMinIOVersion       = "Updating MinIO Version"
 	StatusUpdatingKES                = "Updating KES"
 	StatusNotOwned                   = "Statefulset not controlled by operator"
 	StatusFailedAlreadyExists        = "Another MinIO Tenant already exists in the namespace"
 	StatusTenantCredentialsNotSet    = "Tenant credentials are not set properly"
-	StatusInconsistentMinIOVersions  = "Different versions across MinIO Pools"
-	StatusRestartingMinIO            = "Restarting MinIO"
 	StatusDecommissioningNotAllowed  = "Pool Decommissioning Not Allowed"
 )
 
@@ -169,6 +167,9 @@ type Controller struct {
 	// recorder is an event recorder for recording Event resources to the
 	// Kubernetes API.
 	recorder record.EventRecorder
+	// restartsAnnotationWarned holds the UIDs of the tenants already warned
+	// that v1.min.io/restarts: statefulset has no effect (fork note 73).
+	restartsAnnotationWarned sync.Map
 
 	// Use a go template to render the hosts string
 	hostsTemplate string
@@ -719,13 +720,14 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 	// servers run without them (Operator-driven restarts)
 	var poolsRemoved []string
 	if !missingCredentials {
-		tenant, poolsRemoved, err = c.checkForPoolDecommission(ctx, key, tenant, tenantConfiguration)
+		tenant, poolsRemoved, err = c.checkForPoolDecommission(ctx, key, tenant)
 		if err != nil {
 			return WrapResult(Result{}, err)
 		}
 	}
 
 	tenant.EnsureDefaults()
+	c.warnRestartsAnnotation(tenant)
 
 	// Validate the MinIO Tenant
 	if err = tenant.Validate(); err != nil {
@@ -879,26 +881,38 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 	}
 
 	s := &tenantSync{key: key, tenant: tenant, credentials: tenantConfiguration, config: tenantConfig, poolsRemoved: poolsRemoved}
-	mode := c.restartModeFor(tenant)
 	if result, err := c.ensurePools(ctx, s); result != nil {
 		return WrapResult(*result, err)
 	}
-	if result, err := c.initializePools(ctx, s, mode); result != nil {
+	if result, err := c.initializePools(ctx, s); result != nil {
 		return WrapResult(*result, err)
 	}
 	if result, err := c.waitForPools(ctx, s); result != nil {
 		return WrapResult(*result, err)
 	}
-	if result, err := mode.beforeUpdate(ctx, s); result != nil {
+	if result, err := c.updatePools(ctx, s); result != nil {
 		return WrapResult(*result, err)
 	}
-	if result, err := c.updatePools(ctx, s, mode); result != nil {
-		return WrapResult(*result, err)
-	}
-	if result, err := mode.afterUpdate(ctx, s); result != nil {
+	if result, err := c.finishRestarts(ctx, s); result != nil {
 		return WrapResult(*result, err)
 	}
 	return c.provision(ctx, s)
+}
+
+// warnRestartsAnnotation tells, once per tenant and Operator process, that
+// v1.min.io/restarts: statefulset no longer has an effect: the StatefulSet
+// restart mode is gone and the Operator restarts the pods itself (fork note
+// 73).
+func (c *Controller) warnRestartsAnnotation(tenant *miniov2.Tenant) {
+	if tenant.Annotations[miniov2.RestartsAnnotation] != miniov2.RestartsStatefulSet {
+		return
+	}
+	if _, warned := c.restartsAnnotationWarned.LoadOrStore(tenant.UID, struct{}{}); warned {
+		return
+	}
+	c.recorder.Event(tenant, corev1.EventTypeWarning, "RestartsAnnotationIgnored",
+		fmt.Sprintf("%s: %s has no effect: the Operator restarts the pods itself; remove the annotation",
+			miniov2.RestartsAnnotation, miniov2.RestartsStatefulSet))
 }
 
 // enqueueTenant takes a Tenant resource and converts it into a namespace/name
