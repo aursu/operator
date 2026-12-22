@@ -88,7 +88,9 @@ type Features struct {
 	Domains *TenantDomains `json:"domains,omitempty"`
 	// *Optional* +
 	//
-	// Starts minio server with SFTP support
+	// Starts minio server with SFTP support. +
+	//
+	// Needs TLS (`requestAutoCert` or `externalCertSecret`): the SFTP server uses the TLS private key as its host key. The Operator refuses a tenant with SFTP and without TLS.
 	EnableSFTP *bool `json:"enableSFTP,omitempty"`
 }
 

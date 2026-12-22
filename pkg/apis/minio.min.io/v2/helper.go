@@ -764,6 +764,10 @@ func (t *Tenant) Validate() error {
 		return errors.New("please set 'configuration' secret with credentials for Tenant")
 	}
 
+	if err := t.validateSFTP(); err != nil {
+		return err
+	}
+
 	if t.HasKESEnabled() {
 		switch {
 		case t.HasGCPCredentialSecretForKES() && !t.HasGCPWorkloadIdentityPoolForKES():
@@ -785,6 +789,20 @@ func (t *Tenant) Validate() error {
 		return err
 	}
 
+	return nil
+}
+
+// validateSFTP refuses SFTP on a tenant without TLS (fork note 72). The SFTP
+// server's host key is the TLS private key, /tmp/certs/private.key, and that
+// file exists only with AutoCert or an external certificate; without either
+// MinIO exits at start on the missing key.
+func (t *Tenant) validateSFTP() error {
+	if t.Spec.Features == nil || t.Spec.Features.EnableSFTP == nil || !*t.Spec.Features.EnableSFTP {
+		return nil
+	}
+	if !t.TLS() {
+		return errors.New("features.enableSFTP needs TLS: the SFTP server uses the TLS private key as its host key; set requestAutoCert or externalCertSecret")
+	}
 	return nil
 }
 
