@@ -361,7 +361,8 @@ What follows:
 
 Up to `v7.1.1-aursu.17`, `v1.min.io/restarts: statefulset` on a Tenant kept
 `RollingUpdate`. The annotation no longer has an effect: the Operator restarts the
-pods itself and says so once with a Warning event `RestartsAnnotationIgnored`
+pods itself and says so with a Warning event `RestartsAnnotationIgnored`, once
+after each start of the Operator
 ([note 73](notes/73-remove-statefulset-restart-mode.md)).
 
 ### 2.4 Restart all pods at once
@@ -727,9 +728,10 @@ the default MinIO and KES images do not change.
   ```
 
 - a Tenant with `v1.min.io/restarts: statefulset` loses that mode (see 2.3): the
-  Operator emits a Warning event `RestartsAnnotationIgnored` once, sets its pool
-  StatefulSets to `updateStrategy: OnDelete` without restarting a pod, and from then
-  on restarts the pods itself, as for every other Tenant. Remove the annotation.
+  Operator emits a Warning event `RestartsAnnotationIgnored` (once after each
+  start of the Operator), sets its pool StatefulSets to `updateStrategy: OnDelete`
+  without restarting a pod, and from then on restarts the pods itself, as for every
+  other Tenant. Remove the annotation.
   To list these Tenants:
 
   ```sh
