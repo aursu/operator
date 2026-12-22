@@ -539,7 +539,7 @@ type TenantUsage struct {
 type TenantStatus struct {
 	// The step of its work on the tenant that the Operator last reached, in
 	// words, for example `Provisioning MinIO Statefulset`, `Waiting for
-	// Tenant to be healthy` or `Updating MinIO Version`; `Initialized` once
+	// Tenant to be healthy` or `Restarting MinIO Pods`; `Initialized` once
 	// every step is done. The Operator writes it when it changes.
 	CurrentState string `json:"currentState"`
 	// The available pods of the tenant's pools: the sum of the available

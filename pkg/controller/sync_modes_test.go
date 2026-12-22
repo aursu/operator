@@ -51,13 +51,14 @@ import (
 	ctrlfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
-// The sync of a tenant in both restart modes, step by step (fork note 48).
+// The sync of a tenant, step by step (fork note 48).
 //
 // Each scenario runs syncHandler a few times, changes the Tenant and runs it
 // again. The trace of every sync (its result, each call to the API, each
 // event) and the state after it are compared with a golden file in
 // testdata/sync-modes. The traces were taken on the code before syncHandler
-// was split by restart mode; the split had to leave them as they were.
+// was split by restart mode; the split had to leave them as they were, and so
+// had the removal of the StatefulSet restart mode (fork note 73).
 //
 // A change of behavior changes a golden file: regenerate with
 //
@@ -84,21 +85,18 @@ type modeBench struct {
 	checkMessage string
 }
 
-// newModeBench is a bench for one restart mode. Every connection goes to a
+// newModeBench is a bench. Every connection goes to a
 // local server, whatever the address: the trace does not depend on the
 // resolver or the network of the machine. With minioUp it answers 200 to
 // everything (the health check passes, an admin call succeeds); without it,
 // 500 (the health check fails, an admin call fails; the admin client does not
 // retry a 500, so the test does not wait for its backoff).
-func newModeBench(t *testing.T, statefulSetMode, minioUp bool) *modeBench {
+func newModeBench(t *testing.T, minioUp bool) *modeBench {
 	t.Helper()
 	t.Setenv("OPERATOR_SIDECAR_IMAGE", "sidecar:v1")
 	off := false
 	tenant := configTenant()
 	tenant.Generation = 1
-	if statefulSetMode {
-		tenant.Annotations = map[string]string{miniov2.RestartsAnnotation: miniov2.RestartsStatefulSet}
-	}
 	tenant.Spec.RequestAutoCert = &off
 	tenant.Spec.Pools[0].VolumeClaimTemplate = &corev1.PersistentVolumeClaim{
 		ObjectMeta: metav1.ObjectMeta{Name: "data"},
@@ -630,29 +628,49 @@ func TestSyncModes(t *testing.T) {
 			2,
 			"Loading the configuration\n" + `{"check":"config","result":"invalid","findings":[{"subsystem":"storage_class","keys":["MINIO_STORAGE_CLASS_STANDARD"],"effect":"fatal"}]}`,
 		}},
-		{"restart mode switched", false, func(t *miniov2.Tenant) {
-			if t.RestartsByOperator() {
-				t.Annotations = map[string]string{miniov2.RestartsAnnotation: miniov2.RestartsStatefulSet}
-			} else {
-				delete(t.Annotations, miniov2.RestartsAnnotation)
-			}
+		// fork note 73: a tenant the StatefulSet restart mode of an older
+		// Operator ran; the annotation no longer has an effect
+		{"statefulset annotation from an older Operator", false, func(t *miniov2.Tenant) {
+			t.Annotations = map[string]string{miniov2.RestartsAnnotation: miniov2.RestartsStatefulSet}
 		}, check{}},
 	}
-	for _, mode := range []string{"operator", "statefulset"} {
-		for _, sc := range scenarios {
-			if mode == "statefulset" && sc.check != (check{}) {
-				// the opt-out runs no configuration check
-				continue
+	// what the cluster looks like with the Tenant's change: an older Operator
+	// left the pool StatefulSets of a tenant with the annotation on
+	// RollingUpdate and without a restart target
+	cluster := map[string]func(*modeBench){
+		"statefulset annotation from an older Operator": func(b *modeBench) {
+			b.t.Helper()
+			ctx := context.Background()
+			list, err := b.kube.AppsV1().StatefulSets("ns").List(ctx, metav1.ListOptions{})
+			if err != nil {
+				b.t.Fatal(err)
 			}
+			for i := range list.Items {
+				ss := &list.Items[i]
+				ss.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.RollingUpdateStatefulSetStrategyType}
+				delete(ss.Annotations, miniov2.RestartTargetAnnotation)
+				if _, err := b.kube.AppsV1().StatefulSets("ns").Update(ctx, ss, metav1.UpdateOptions{}); err != nil {
+					b.t.Fatal(err)
+				}
+			}
+			b.catchUp()
+		},
+	}
+	const mode = "operator"
+	{
+		for _, sc := range scenarios {
 			name := mode + "-" + strings.ReplaceAll(sc.name, " ", "-")
 			t.Run(name, func(t *testing.T) {
-				b := newModeBench(t, mode == "statefulset", !sc.minioDown)
+				b := newModeBench(t, !sc.minioDown)
 				b.checkExit, b.checkMessage = sc.check.exit, sc.check.message
 				var trace strings.Builder
 				fmt.Fprintf(&trace, "# %s, restarts by %s\n", sc.name, mode)
 				b.syncs(&trace, 4)
 				if sc.change != nil {
 					b.change(sc.change)
+					if older := cluster[sc.name]; older != nil {
+						older(b)
+					}
 					fmt.Fprintf(&trace, "# the Tenant changed\n")
 					b.syncs(&trace, 6)
 				}

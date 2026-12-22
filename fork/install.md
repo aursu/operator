@@ -284,12 +284,11 @@ A patch in place does not run the init container again: a pod keeps the
 configuration its init container copied when the pod started, which is the
 configuration of its revision either way.
 
-**`v1.min.io/restarts: statefulset`** on the Tenant keeps the StatefulSet's
-`RollingUpdate` instead: the StatefulSet replaces the pods one at a time for any
-template change, including an image or a configuration change, with the window of
-the rule above. The Operator no longer tries MinIO's in-place update first, for
-any image ([note 33](notes/33-remove-inplace-update.md)). A change of a Secret
-still waits for confirmation.
+**`v1.min.io/restarts: statefulset`** kept the StatefulSet's `RollingUpdate` up
+to `v7.1.1-aursu.17`. The Operator now always restarts the pods itself: the
+annotation has no effect, and the Operator says so once with a Warning event
+`RestartsAnnotationIgnored`. Remove the annotation ([note
+73](notes/73-remove-statefulset-restart-mode.md)).
 
 **Status.** During a restart the tenant's health is not green: yellow while a pod
 is not running, red when the cluster check fails, `currentState` `Waiting for Tenant
@@ -299,8 +298,7 @@ to be healthy`; green again within seconds of the servers ([notes
 **No readiness probe on `/minio/health/cluster`.** A server that starts with a new
 image or configuration is not healthy until half of the others have the same. With
 `OrderedReady` the StatefulSet would wait for the first pod for ever, so the
-Operator holds such a restart (`Blocked`, `OrderedReadyWithProbe`); with
-`RollingUpdate` (the annotation above) the roll stops at the first pod. Use
+Operator holds such a restart (`Blocked`, `OrderedReadyWithProbe`). Use
 `Parallel`, and keep `spec.readiness` empty (the default).
 
 **A restart held by `OrderedReadyWithProbe`.** What you see:

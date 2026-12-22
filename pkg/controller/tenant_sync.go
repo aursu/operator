@@ -158,10 +158,9 @@ func (c *Controller) ensurePools(ctx context.Context, s *tenantSync) (*Result, e
 				OperatorVersion:     c.operatorVersion,
 			})
 			recreatedWith := ""
-			if tenant.RestartsByOperator() && poolRecreated(poolStatusOf(tenant, ssName)) {
+			if poolRecreated(poolStatusOf(tenant, ssName)) {
 				// The pods run the template of the StatefulSet that was deleted: keep it, the
-				// Tenant's comes through the restart, checked first (fork note 61). With the
-				// StatefulSet restart mode the template was written before the re-creation.
+				// Tenant's comes through the restart, checked first (fork note 61).
 				template, err := recreatedTemplate(ctx, c.kubeClientSet, ss)
 				switch {
 				case err != nil:
@@ -213,9 +212,12 @@ func (c *Controller) ensurePools(ctx context.Context, s *tenantSync) (*Result, e
 }
 
 // initializePools marks the pools that are not initialized yet: a pool of a
-// new tenant at once; a pool added to an initialized tenant as the restart
-// mode says (mode.newPool).
-func (c *Controller) initializePools(ctx context.Context, s *tenantSync, mode restartMode) (*Result, error) {
+// new tenant at once. A pool added to an initialized tenant stays
+// uninitialized: the servers' arguments are in the rendered configuration, so
+// the expansion is a change of the pod templates of the class Servers, and
+// syncRestarts restarts the initialized pools once with the new arguments; the
+// pool is marked initialized after that restart (finishRestarts, fork note 28).
+func (c *Controller) initializePools(ctx context.Context, s *tenantSync) (*Result, error) {
 	tenant := s.tenant
 	defer func() { s.tenant = tenant }()
 
@@ -226,7 +228,6 @@ func (c *Controller) initializePools(ctx context.Context, s *tenantSync, mode re
 		}
 	}
 
-	var initializedPool miniov2.Pool
 	// validate each pool if it's initialized, and mark it if it is.
 	for _, pool := range tenant.Spec.Pools {
 		// the pool's status entry by its StatefulSet's name: a pool added to the spec
@@ -238,34 +239,19 @@ func (c *Controller) initializePools(ctx context.Context, s *tenantSync, mode re
 		}
 		// get a pod for the established statefulset
 		if poolStatus.State == miniov2.PoolInitialized {
-			initializedPool = pool
+			continue
+		}
+		if anyInitialized {
+			s.expanding = true
 			continue
 		}
 
-		// the restart mode decides how a pool added to an initialized tenant
-		// joins it
-		s.tenant = tenant
-		wait, restarted, err := mode.newPool(ctx, s, anyInitialized, initializedPool)
-		tenant = s.tenant
-		if err != nil {
-			return stopWith(Result{}, err)
-		}
-		if wait {
-			continue
-		}
-
-		// Report the pool is initialized (tenant may have been replaced by a status update).
-		if poolStatus = poolStatusOf(tenant, ssName); poolStatus == nil {
-			return stopWith(Result{}, fmt.Errorf("pool %s has no status entry", pool.Name))
-		}
+		// Report the pool is initialized.
 		poolStatus.State = miniov2.PoolInitialized
 		// push updates to status
+		var err error
 		if tenant, err = c.updatePoolStatus(ctx, tenant); err != nil {
 			return stopWith(Result{}, err)
-		}
-
-		if restarted {
-			return stopWith(Result{}, ErrMinIORestarting)
 		}
 	}
 
@@ -321,7 +307,7 @@ func (c *Controller) waitForPools(ctx context.Context, s *tenantSync) (*Result, 
 
 // updatePools brings each pool's StatefulSet to the Tenant, and keeps the
 // pools for the restart.
-func (c *Controller) updatePools(ctx context.Context, s *tenantSync, mode restartMode) (*Result, error) {
+func (c *Controller) updatePools(ctx context.Context, s *tenantSync) (*Result, error) {
 	tenant, tenantConfig := s.tenant, s.config
 	defer func() { s.tenant = tenant }()
 	var err error
@@ -376,23 +362,7 @@ func (c *Controller) updatePools(ctx context.Context, s *tenantSync, mode restar
 			HostsTemplate:       c.hostsTemplate,
 			OperatorVersion:     c.operatorVersion,
 		})
-		// the generation before the update below: unchanged after it means the spec was
-		// already as the Tenant wants it (fork note 20)
-		generationBefore := existingStatefulSet.Generation
-		// Verify if this pool matches the spec on the tenant (resources, affinity, sidecars, etc)
-		poolMatchesSS, err := poolSSMatchesSpec(expectedStatefulSet, existingStatefulSet)
-		if err != nil {
-			return stopWith(Result{}, err)
-		}
-		// if the pool doesn't match the spec, the restart mode writes the
-		// template (with Operator-driven restarts syncRestarts does, after
-		// validation)
-		if !poolMatchesSS {
-			var result *Result
-			if existingStatefulSet, result = mode.writeTemplate(ctx, s, existingStatefulSet, expectedStatefulSet); result != nil {
-				return result, nil
-			}
-		}
+		// The template is written by syncRestarts, after validation, not here.
 
 		// If the StatefulSet is not controlled by this Tenant resource, we should log
 		// a warning to the event recorder and ret
@@ -408,8 +378,9 @@ func (c *Controller) updatePools(ctx context.Context, s *tenantSync, mode restar
 
 		// A podManagementPolicy the StatefulSet cannot take in place: re-create it, the
 		// pods stay; the next sync creates it again from the Tenant (fork note 20).
+		// The spec is settled: this loop writes no template (syncRestarts does).
 		poolRecreating, err := recreateStatefulSetForPolicy(ctx, c.kubeClientSet, c.recorder, tenant, existingStatefulSet,
-			expectedStatefulSet.Spec.PodManagementPolicy, existingStatefulSet.Generation == generationBefore,
+			expectedStatefulSet.Spec.PodManagementPolicy, true,
 			statefulSetRecreateBlocker(existingStatefulSet, expectedStatefulSet))
 		if err != nil {
 			return stopWith(Result{}, err)
@@ -419,10 +390,6 @@ func (c *Controller) updatePools(ctx context.Context, s *tenantSync, mode restar
 			continue
 		}
 		restartPools = append(restartPools, restartPool{pool: &pool, expected: expectedStatefulSet, live: existingStatefulSet})
-
-		if err := mode.restartForConfig(ctx, s, existingStatefulSet, expectedStatefulSet); err != nil {
-			return stopWith(Result{}, err)
-		}
 	}
 
 	if recreating {
@@ -431,6 +398,37 @@ func (c *Controller) updatePools(ctx context.Context, s *tenantSync, mode restar
 	}
 
 	s.pools = restartPools
+	return nil, nil
+}
+
+// finishRestarts restarts the pods to the templates (syncRestarts), then
+// marks the pools of an expansion initialized and deletes the pools taken out
+// of the spec (fork notes 22, 28, 30).
+func (c *Controller) finishRestarts(ctx context.Context, s *tenantSync) (*Result, error) {
+	tenant, tenantConfiguration, expanding, poolsRemoved := s.tenant, s.credentials, s.expanding, s.poolsRemoved
+	defer func() { s.tenant = tenant }()
+	requeue, err := c.syncRestarts(ctx, tenant, s.pools, tenantConfiguration, expanding)
+	if errors.Is(err, errTenantChanged) {
+		return stopWith(Result{RequeueAfter: time.Second}, nil)
+	}
+	if err != nil {
+		return stopWith(Result{}, err)
+	}
+	if requeue > 0 {
+		return stopWith(Result{RequeueAfter: requeue}, nil)
+	}
+	if expanding {
+		// every pod runs the configuration with the new pool
+		if tenant, err = c.poolsInitialized(ctx, tenant); err != nil {
+			return stopWith(Result{}, err)
+		}
+	}
+	if len(poolsRemoved) > 0 {
+		// every remaining pod runs the configuration without them
+		if tenant, err = c.removePools(ctx, tenant, poolsRemoved); err != nil {
+			return stopWith(Result{}, err)
+		}
+	}
 	return nil, nil
 }
 

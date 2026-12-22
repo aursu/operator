@@ -29,14 +29,14 @@ import (
 
 // checkForPoolDecommission validates the spec of the tenant and it's status to detect a pool being removed
 //
-// With Operator-driven restarts it returns the StatefulSets of the pools
-// removed from the spec and changes nothing: the servers' arguments are in
+// It returns the StatefulSets of the pools removed from the spec and changes
+// nothing: the servers' arguments are in
 // the rendered configuration, so the removal is a change of the class
 // Servers. syncRestarts restarts the remaining servers with the new
 // arguments first, and removePools then deletes the removed pools (fork
 // note 30). An in-process restart here would restart them with the
 // arguments they have, the removed pool still in them.
-func (c *Controller) checkForPoolDecommission(ctx context.Context, key string, tenant *miniov2.Tenant, tenantConfiguration map[string][]byte) (*miniov2.Tenant, []string, error) {
+func (c *Controller) checkForPoolDecommission(ctx context.Context, key string, tenant *miniov2.Tenant) (*miniov2.Tenant, []string, error) {
 	var err error
 	// duplicate status.pools first
 	haveDuplicateStatusPools := false
@@ -96,63 +96,19 @@ func (c *Controller) checkForPoolDecommission(ctx context.Context, key string, t
 		klog.Infof("%s Detected we are removing a pool", key)
 		// This means we are attempting to remove a "pool", perhaps after a decommission event.
 		var poolNamesRemoved []string
-		var initializedPool miniov2.Pool
-		var poolStatus []miniov2.PoolStatus
 		for _, pstatus := range tenant.Status.Pools {
 			var found bool
 			for _, pool := range tenant.Spec.Pools {
 				if pstatus.SSName == tenant.PoolStatefulsetName(&pool) {
 					found = true
-					if pstatus.State == miniov2.PoolInitialized {
-						initializedPool = pool
-					}
 					break
 				}
 			}
 			if !found {
 				poolNamesRemoved = append(poolNamesRemoved, pstatus.SSName)
-			} else {
-				poolStatus = append(poolStatus, *pstatus.DeepCopy())
 			}
 		}
-		if tenant.RestartsByOperator() {
-			return tenant, poolNamesRemoved, nil
-		}
-		tenant.Status.Pools = poolStatus
-
-		var restarted bool
-		// Only restart if there is an initialized pool to fetch the new args.
-		if len(poolNamesRemoved) > 0 && initializedPool.Name != "" {
-			// Restart services to get new args since we are shrinking the deployment here.
-			if err := c.restartInitializedPool(ctx, tenant, initializedPool, tenantConfiguration); err != nil {
-				return nil, nil, err
-			}
-			metaNowTime := metav1.Now()
-			tenant.Status.WaitingOnReady = &metaNowTime
-			tenant.Status.CurrentState = StatusRestartingMinIO
-			if tenant, err = c.updatePoolStatus(ctx, tenant); err != nil {
-				klog.Infof("'%s' Can't update tenant status: %v", key, err)
-				return nil, nil, err
-			}
-			klog.Infof("'%s' was restarted", key)
-			restarted = true
-		}
-
-		for _, ssName := range poolNamesRemoved {
-			c.recorder.Event(tenant, corev1.EventTypeNormal, "PoolRemoved", fmt.Sprintf("Tenant pool %s removed", ssName))
-			if err = c.kubeClientSet.AppsV1().StatefulSets(tenant.Namespace).Delete(ctx, ssName, metav1.DeleteOptions{}); err != nil {
-				if k8serrors.IsNotFound(err) {
-					continue
-				}
-				return nil, nil, err
-			}
-		}
-
-		if restarted {
-			return nil, nil, ErrMinIORestarting
-		}
-
-		return tenant, nil, nil
+		return tenant, poolNamesRemoved, nil
 	}
 	return tenant, nil, err
 }
