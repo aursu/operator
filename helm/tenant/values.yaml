@@ -118,8 +118,6 @@ tenant:
   #       config.env: |-
   #         export MINIO_ROOT_USER=ROOTUSERNAME
   #         export MINIO_ROOT_PASSWORD=ROOTUSERPASSWORD
-  #
-  #   existingSecret: false
   ###
   # Top level key for configuring MinIO Pool(s) in this Tenant.
   #
@@ -381,7 +379,7 @@ tenant:
   #
   # .. code-block:: yaml
   #
-  #    volumeMounts:
+  #    additionalVolumeMounts:
   #    - name: volumename
   #      mountPath: /path/to/mount
   #

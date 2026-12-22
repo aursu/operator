@@ -45,7 +45,7 @@ const (
 )
 
 const (
-	// STSEnabled Env variable name to turn on and off the STS Service is enabled, disabled by default
+	// STSEnabled Env variable name to turn on and off the STS Service; on when unset (IsSTSEnabled)
 	STSEnabled = "OPERATOR_STS_ENABLED"
 
 	// STSAutoTLSEnabled Env variable name to turn on and off generation of the STS TLS automatically using CSR, if disabled
