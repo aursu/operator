@@ -217,7 +217,4 @@ spec:
       {{- end }}
       {{- end }}
   {{- end }}
-  {{- with (dig "sideCars" (dict) .) }}
-  sideCars: {{- toYaml . | nindent 4 }}
-  {{- end }}
 {{- end }}

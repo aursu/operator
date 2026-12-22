@@ -20,7 +20,7 @@ operator:
     - name: OPERATOR_STS_ENABLED
       value: "on"
   # A map of additional annotations to be applied to the operator service account
-  serviceAccountAnnotations: []
+  serviceAccountAnnotations: {}
   # additional labels to be applied to operator resources
   additionalLabels: {}
   ###
@@ -55,15 +55,14 @@ operator:
   # ``ghcr.io/aursu/minio/operator-sidecar:<operator release tag>``. Set it to pin the
   # sidecar by digest, or for a development build of the operator, which has no sidecar
   # of its own and does not start without one.
-  # ``sidecarImage.tag``
-  # The container pulls the image if not already present:
+  # The chart reads ``repository`` and ``tag`` or ``digest``. The init container and the
+  # sidecar take Kubernetes' default pull policy: ``IfNotPresent`` unless the tag is ``latest``.
   #
   # .. code-block:: yaml
   #
   #    sidecarImage:
   #      repository: ghcr.io/aursu/minio/operator-sidecar
   #      tag: v7.1.1-aursu.18
-  #      pullPolicy: IfNotPresent
   #
   # The chart also supports specifying an image based on digest value:
   #
@@ -72,7 +71,6 @@ operator:
   #    sidecarImage:
   #      repository: ghcr.io/aursu/minio/operator-sidecar@sha256
   #      digest: <digest of the release, without "sha256:">
-  #      pullPolicy: IfNotPresent
   #
   sidecarImage: {}
   # Install custom resource definitions
