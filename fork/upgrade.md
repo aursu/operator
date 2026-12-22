@@ -1,7 +1,7 @@
 # Upgrading a cluster from the upstream Operator
 
 How to replace a running upstream MinIO Operator (`v6.0.x`, `v7.0.x`, `v7.1.x`)
-with this fork's `v7.1.1-aursu.17` on a cluster that already has tenants, and how to
+with this fork's `v7.1.1-aursu.18` on a cluster that already has tenants, and how to
 move the tenants to the fork's MinIO image in the same step. Upgrading from an
 earlier release of this fork is at the end. A new installation, the Argo CD
 Application, and how a tenant behaves when its servers restart are in
@@ -65,8 +65,11 @@ reference in `docs/` covers the status fields ([note
 `v7.1.1-aursu.17` is the code of `.16` with a new default MinIO image,
 `RELEASE.2026-12-20T17-23-16Z.aursu.19`, a security release (a `Deny` on a policy
 condition and Object Lock could be bypassed, and OpenID sessions keep the policy
-they were issued with): read "MinIO aursu.19" at the end. Upgrading from `.7` …
-`.16` is at the end.
+they were issued with): read "MinIO aursu.19" at the end.
+`v7.1.1-aursu.18` keeps the default images of `.17`. It refuses a Tenant that turns
+on SFTP without TLS, and it no longer has the `v1.min.io/restarts: statefulset`
+mode: the Operator restarts the pods of every Tenant itself. Upgrading from `.7` …
+`.17` is at the end.
 
 ## What changes for a tenant
 
@@ -701,6 +704,41 @@ image do not change.
 
 From `.15` or earlier straight to `.17`: what the steps above say up to `.16`,
 with aursu.19 as the default MinIO image where they say aursu.18 or earlier.
+
+From `.17` to `.18` ([notes 72](notes/72-sftp-needs-tls.md),
+[73](notes/73-remove-statefulset-restart-mode.md)): the CRDs, the ClusterRole and
+the default MinIO and KES images do not change.
+
+- the sidecar image moves to the `.18` tag, patched into the running pods one pod
+  at a time: no MinIO server restarts;
+- a Tenant with `spec.features.enableSFTP: true` and no TLS (`requestAutoCert:
+  false` and no `externalCertSecret`) is refused: the Operator writes `features.enableSFTP
+  needs TLS: …` into `status.currentState` and creates or changes none of its
+  StatefulSets. Such a Tenant did not run before either: its MinIO exited at start
+  on the missing SFTP host key, which is the TLS private key. Turn on TLS or turn
+  off SFTP. To list these Tenants before the upgrade:
+
+  ```sh
+  kubectl get tenants -A -o json | jq -r '.items[]
+    | select(.spec.features.enableSFTP == true
+        and .spec.requestAutoCert == false
+        and ((.spec.externalCertSecret // []) | length) == 0)
+    | "\(.metadata.namespace)/\(.metadata.name)"'
+  ```
+
+- a Tenant with `v1.min.io/restarts: statefulset` loses that mode (see 2.3): the
+  Operator emits a Warning event `RestartsAnnotationIgnored` once, sets its pool
+  StatefulSets to `updateStrategy: OnDelete` without restarting a pod, and from then
+  on restarts the pods itself, as for every other Tenant. Remove the annotation.
+  To list these Tenants:
+
+  ```sh
+  kubectl get tenants -A -o json | jq -r '.items[]
+    | select(.metadata.annotations["v1.min.io/restarts"] == "statefulset")
+    | "\(.metadata.namespace)/\(.metadata.name)"'
+  ```
+
+From `.16` or earlier straight to `.18`: what the steps above say up to `.17`.
 
 ## MinIO aursu.14
 
