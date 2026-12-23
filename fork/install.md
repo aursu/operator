@@ -390,15 +390,45 @@ more.
 
 ### The OpenID provider (Keycloak) and restarts
 
-Running servers do not need the provider except for SSO logins: with it down they
-keep serving the console, S3 and IAM users. A server that **starts** while the
-provider is unreachable waits for it to initialize IAM: it serves S3 to the root user
-only; IAM users, service accounts (applications) and the console are refused until
-the provider is back, then it recovers within seconds.
+Running servers need the provider only for SSO logins. With it down they keep
+serving S3, IAM users, service accounts and the console; the console offers the
+form login only, and its SSO button comes back by itself when the provider does.
 
-So restart MinIO (node maintenance, upgrades) only while the provider is reachable,
-and if it runs in the same cluster, bring it up first. To restart MinIO while the
-provider is down:
+**A server that starts while the provider is down** (MinIO `aursu.10` and later,
+server notes [111](https://github.com/aursu/minio/blob/master/fork/notes/111-iam-without-openid-provider.md)
+and [115](https://github.com/aursu/minio/blob/master/fork/notes/115-openid-roles-without-provider.md))
+tries the provider once, then brings IAM up without it and retries OpenID in the
+background. Until the provider answers:
+
+- root, the built-in IAM users, their service accounts, policies and the console
+  work; the console offers the form login only;
+- SSO logins and `AssumeRoleWithWebIdentity` are refused with a retriable 503
+  ("OpenID is being initialized");
+- credentials issued earlier through OpenID keep working, and so do the service
+  accounts created from them (`aursu.11` and later; in `aursu.10` those with a
+  role policy got 403 `AccessDenied` from such a server).
+
+When the provider answers, OpenID is initialized and SSO works again, without a
+restart. So a provider outage no longer blocks restarts (node maintenance,
+upgrades, a rotated configuration).
+
+Measured 2026-12-22 with MinIO `aursu.19` and Operator `aursu.17`: the provider
+was stopped and one server of a running tenant was deleted. The new pod logged
+the failed OpenID try and loaded IAM 50 ms later, answered the health check, and
+an IAM user listed all buckets through it; its console showed the form login.
+After the provider was started again the pod initialized OpenID and its console
+offered SSO, with no restart.
+
+The first try waits as before: up to 5 s to connect and up to 1 min for the
+response headers. A provider that accepts the connection but never answers delays
+the start by that much; one that never finishes its response holds IAM (note 111).
+
+**Older MinIO images** (upstream, `aursu.9` and earlier) wait for the provider:
+a server that starts while it is down serves S3 to the root user only, and IAM
+users, service accounts and the console are refused until it is back. With
+those, restart MinIO only while the provider is reachable, and if it runs in the
+same cluster, bring it up first. To restart such a server while the provider is
+down:
 
 1. set `MINIO_IDENTITY_OPENID_ENABLE=off` in the Tenant's `spec.env` (change the
    entry if it is there, add it if not; through Git with Argo CD): a change of the
