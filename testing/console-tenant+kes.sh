@@ -98,7 +98,7 @@ function test_kes_tenant() {
   sed -i -e 's/SECRET_ID/'"$SECRET_ID"'/g' "${SCRIPT_DIR}/kes-config.yaml"
   cp "${SCRIPT_DIR}/kes-config.yaml" "${SCRIPT_DIR}/../examples/kustomization/tenant-kes-encryption/kes-configuration-secret.yaml"
   # The KES fork's release, the Operator's default KES image.
-  yq e -i '.spec.kes.image = "ghcr.io/aursu/kes:2025-03-12T09-35-18Z.aursu.1"' "${SCRIPT_DIR}/../examples/kustomization/tenant-kes-encryption/tenant.yaml"
+  yq e -i '.spec.kes.image = "ghcr.io/aursu/kes:2025-03-12T09-35-18Z.aursu.2"' "${SCRIPT_DIR}/../examples/kustomization/tenant-kes-encryption/tenant.yaml"
   apply_with_test_images "${SCRIPT_DIR}/../examples/kustomization/tenant-kes-encryption"
 
   echo "Check Tenant Status in tenant-kms-encrypted namespace for myminio:"

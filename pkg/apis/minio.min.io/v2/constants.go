@@ -182,8 +182,8 @@ const ConsoleAdminPolicyName = "consoleAdmin"
 
 // DefaultKESImage specifies the KES image of a Tenant that names none: the KES
 // fork's release (aursu/minio-kes), upstream's last release rebuilt with a
-// current Go. TENANT_KES_IMAGE overrides it.
-const DefaultKESImage = "ghcr.io/aursu/kes:2025-03-12T09-35-18Z.aursu.1"
+// current Go and the fork's fixes. TENANT_KES_IMAGE overrides it.
+const DefaultKESImage = "ghcr.io/aursu/kes:2025-03-12T09-35-18Z.aursu.2"
 
 // KESInstanceLabel is applied to the KES pods of a Tenant cluster
 const KESInstanceLabel = "v1.min.io/kes"

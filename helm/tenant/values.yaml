@@ -392,14 +392,14 @@ tenant:
   #  # Image from tag (original behavior), for example:
   #  # image:
   #  #   repository: ghcr.io/aursu/kes
-  #  #   tag: 2025-03-12T09-35-18Z.aursu.1
+  #  #   tag: 2025-03-12T09-35-18Z.aursu.2
   #  # Image from digest (added after original behavior), for example:
   #  # image:
   #  #   repository: ghcr.io/aursu/kes@sha256
-  #  #   digest: ca69e839fe123ce68788b1b4ac4878d02afbf9b929462a3b9e1c12009b5d0c9d
+  #  #   digest: 2216b33dab71b803ee61a84d3739e2b2b05d35f7f243bcc27b282e4d19c7c444
   #  image:
   #    repository: ghcr.io/aursu/kes
-  #    tag: 2025-03-12T09-35-18Z.aursu.1
+  #    tag: 2025-03-12T09-35-18Z.aursu.2
   #    pullPolicy: IfNotPresent
   #  env: [ ]
   #  replicas: 2

@@ -13,7 +13,7 @@ the chart follows it.
 | Operator image | `ghcr.io/aursu/minio/operator:v7.1.1-aursu.18` |
 | Sidecar image (init container and sidecar of every tenant pod) | `ghcr.io/aursu/minio/operator-sidecar:v7.1.1-aursu.18`. The Operator picks it from its own release tag ([note 11](notes/11-default-images.md)); `operator.sidecarImage` is empty by default. |
 | Default MinIO image for new tenants | `ghcr.io/aursu/minio:RELEASE.2026-12-20T17-23-16Z.aursu.19` |
-| Default KES image (`spec.kes` without `image`) | `ghcr.io/aursu/kes:2025-03-12T09-35-18Z.aursu.1`, from the KES fork, aursu/minio-kes |
+| Default KES image (`spec.kes` without `image`) | `ghcr.io/aursu/kes:2025-03-12T09-35-18Z.aursu.2`, from the KES fork, aursu/minio-kes |
 | CRDs | `Tenant` and `PolicyBinding`, rendered by the chart (`operator.installCRDs: true`) |
 
 The repository and all four images are public: Argo CD needs no repository
