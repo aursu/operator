@@ -127,3 +127,4 @@ A release `v7.1.1-aursu.<N>` is a pull request, then a tag; the tag starts
 | 73 | [the StatefulSet restart mode is gone](notes/73-remove-statefulset-restart-mode.md) |
 | 74 | [charts, manifest and API comments: the findings of the docs audits](notes/74-chart-and-comment-cleanup.md) |
 | 75 | [default KES image aursu.2](notes/75-default-kes-aursu2.md) |
+| 76 | [CRD reference: a stray quote in `pools.securityContext`](notes/76-crd-doc-quote.md) |

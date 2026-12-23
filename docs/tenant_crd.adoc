@@ -566,7 +566,7 @@ Specify one or more https://kubernetes.io/docs/concepts/workloads/pods/pod-topol
 |*`securityContext`* __link:https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#podsecuritycontext-v1-core[$$PodSecurityContext$$]__ 
 |*Optional* +
 
-Specify the https://kubernetes.io/docs/tasks/configure-pod-container/security-context/[Security Context] of pods in the pool. The Operator uses it as given, in place of its default (`runAsNonRoot: true`, `runAsUser`, `runAsGroup` and `fsGroup` `1000`), and sets `fsGroupChangePolicy: OnRootMismatch` when it has none. Its `runAsNonRoot`, `runAsUser` and `runAsGroup` are also the defaults of the containers' security context. +
+Specify the https://kubernetes.io/docs/tasks/configure-pod-container/security-context/[Security Context] of pods in the pool. The Operator uses it as given, in place of its default (`runAsNonRoot: true`, `runAsUser`, `runAsGroup` and `fsGroup` `1000`), and sets `fsGroupChangePolicy: OnRootMismatch` when it has none. Its `runAsNonRoot`, `runAsUser` and `runAsGroup` are also the defaults of the security context of the containers. +
 
 |*`containerSecurityContext`* __link:https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#securitycontext-v1-core[$$SecurityContext$$]__ 
 |Specify the https://kubernetes.io/docs/tasks/configure-pod-container/security-context/[Security Context] of the MinIO container, the init container and the sidecar in the pool. The Operator uses it as given, in place of its default: `runAsNonRoot`, `runAsUser` and `runAsGroup` from the pool's `securityContext`, else `true`, `1000` and `1000`. +
