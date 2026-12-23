@@ -1,7 +1,7 @@
 # Upgrading a cluster from the upstream Operator
 
 How to replace a running upstream MinIO Operator (`v6.0.x`, `v7.0.x`, `v7.1.x`)
-with this fork's `v7.1.1-aursu.18` on a cluster that already has tenants, and how to
+with this fork's `v7.1.1-aursu.19` on a cluster that already has tenants, and how to
 move the tenants to the fork's MinIO image in the same step. Upgrading from an
 earlier release of this fork is at the end. A new installation, the Argo CD
 Application, and how a tenant behaves when its servers restart are in
@@ -68,8 +68,10 @@ condition and Object Lock could be bypassed, and OpenID sessions keep the policy
 they were issued with): read "MinIO aursu.19" at the end.
 `v7.1.1-aursu.18` keeps the default images of `.17`. It refuses a Tenant that turns
 on SFTP without TLS, and it no longer has the `v1.min.io/restarts: statefulset`
-mode: the Operator restarts the pods of every Tenant itself. Upgrading from `.7` …
-`.17` is at the end.
+mode: the Operator restarts the pods of every Tenant itself.
+`v7.1.1-aursu.19` keeps the default MinIO image of `.18` and has the KES fork's
+`2025-03-12T09-35-18Z.aursu.2` as its default KES image: read "KES aursu.2" at the
+end if a tenant has KES. Upgrading from `.7` … `.18` is at the end.
 
 ## What changes for a tenant
 
@@ -306,7 +308,7 @@ For each tenant, in Git with Argo CD:
   install has [note 20](notes/20-pool-statefulset-recreate.md) (1.3): the Operator
   re-creates the StatefulSets with the new policy and keeps the pods (2.5);
 - set `spec.image` to the fork's MinIO, e.g.
-  `ghcr.io/aursu/minio:RELEASE.2026-12-18T14-49-06Z.aursu.18`, and `spec.kes.image`
+  `ghcr.io/aursu/minio:RELEASE.2026-12-20T17-23-16Z.aursu.19`, and `spec.kes.image`
   to `ghcr.io/aursu/kes:2025-03-12T09-35-18Z.aursu.2` if the tenant has KES.
 
 The running servers do not see any of it: they keep the environment and the
@@ -742,6 +744,38 @@ the default MinIO and KES images do not change.
 
 From `.16` or earlier straight to `.18`: what the steps above say up to `.17`.
 
+From `.18` to `.19` ([notes 74](notes/74-chart-and-comment-cleanup.md),
+[75](notes/75-default-kes-aursu2.md)): the CRDs, the ClusterRole and the default
+MinIO image do not change.
+
+- the sidecar image moves to the `.19` tag, patched into the running pods one pod
+  at a time: no MinIO server restarts;
+- a tenant with `spec.kes` and without `spec.kes.image` moves to the new default
+  KES image, `ghcr.io/aursu/kes:2025-03-12T09-35-18Z.aursu.2`. The KES
+  StatefulSet replaces its pods one at a time, the highest ordinal first, each
+  once the one before is ready; the MinIO servers do not restart, and SSE-KMS
+  keeps working through the KES pods that run. Set `spec.kes.image` first to
+  choose the moment. With `spec.kes.replicas: 1` no KES pod runs while that one
+  is replaced;
+- **check the tenant's own KES configuration first** (the Secret that
+  `spec.kes.kesSecret` names, key `server-config.yaml`). KES aursu.2 does not
+  start with `tls.proxy.identities` that lists an identity, with
+  `keystore.kes`, or with a policy rule that has a `*` before its end (read
+  "KES aursu.2" below). With one of them the first replaced KES pod fails with
+  the error (`kesconf: …`) and restarts with a back-off, the rolling update waits
+  for it, and the other KES pods keep running the old image and serving. Remove
+  or rewrite the entry in the Secret: at its next restart the pod reads the
+  Secret again, starts, and the update goes on. On a test cluster (kind, a
+  tenant of 4 servers and 2 KES pods, Vault): the pod started 41 s after the
+  Secret was fixed and the second pod was replaced 3 s later; the MinIO pods kept
+  their UIDs and restart counts throughout;
+- the tenant chart renders `spec.sideCars` once: with a non-empty
+  `tenant.sideCars`, `.18` rendered the key twice with the same value. The
+  rendered Tenant does not change. The Kustomize install no longer sets
+  `MINIO_CONSOLE_TLS_ENABLE` on the Operator, which no code read.
+
+From `.17` or earlier straight to `.19`: what the steps above say up to `.18`.
+
 ## MinIO aursu.14
 
 `.9`'s default MinIO image, `RELEASE.2026-12-11T23-52-10Z.aursu.14`, is a security
@@ -1059,3 +1093,34 @@ What concerns the tenant, its clients and this Operator:
   The Kind suite runs on aursu.19, and its hotfix update moves a tenant from
   aursu.18 to aursu.19. Nothing to change in the Tenant.
 - **The bundled `mc`** is unchanged: aursu.9.
+
+## KES aursu.2
+
+`.19`'s default KES image, `ghcr.io/aursu/kes:2025-03-12T09-35-18Z.aursu.2`, is
+upstream's last KES release with the KES fork's fixes ([release
+notes](https://github.com/aursu/minio-kes/releases/tag/2025-03-12T09-35-18Z.aursu.2)).
+A tenant with `spec.kes` and without `spec.kes.image` moves to it with the
+Operator upgrade; a tenant with `spec.kes.image` moves only when you set it.
+
+What concerns the tenant's KES configuration (`spec.kes.kesSecret`):
+
+- **Configurations that no longer start.** KES aursu.2 refuses:
+  - a policy rule with a `*` before its end, e.g. `/v1/key/*/my-key`: such a
+    rule matched nothing, so a `deny` written that way denied nothing;
+  - `tls.proxy.identities` that lists an identity: the section has had no
+    effect since upstream's 2023 releases. `tls.proxy` with `identities: []`,
+    as in this repository's examples, still loads;
+  - `keystore.kes`.
+- **`keys:` creates the keys** it lists when KES starts and when its
+  configuration is reloaded. With several KES pods on one key store, each
+  creates a missing key with its own value, and on some key stores (Vault K/V
+  version 1) the last write wins: create a new key once (`kes key create`), or
+  let MinIO create it (`spec.kes.keyName`), before listing it there.
+- **`cache.expiry`.** Without `unused`, unused keys are now evicted after 30
+  seconds, and `any` keeps its value (5 minutes when not set).
+- **The log API.** An identity whose policy allows `/v1/log/audit` or
+  `/v1/log/error` now receives the events, at the levels of `log.audit` and
+  `log.error`.
+
+MinIO talks to KES as before: the generate and decrypt APIs and the key status
+do not change. The Kind KES test runs aursu.2.
