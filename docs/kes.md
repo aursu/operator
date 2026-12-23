@@ -36,7 +36,7 @@ The config offers below options
 |--------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | spec.kes           | Defines the KES configuration. Refer [this](https://aursu.github.io/minio/kes/)                                                                                                   |
 | spec.kes.replicas  | Number of KES pods to be created. Default `2`.                                                                                                                                    |
-| spec.kes.image     | Defines the KES image. Default `ghcr.io/aursu/kes:2025-03-12T09-35-18Z.aursu.1`.                                                                                                  |
+| spec.kes.image     | Defines the KES image. Default `ghcr.io/aursu/kes:2025-03-12T09-35-18Z.aursu.2`.                                                                                                  |
 | spec.kes.kesSecret | Secret to specify KES Configuration. This is a mandatory field.                                                                                                                   |
 | spec.kes.annotations, spec.kes.labels | Annotations and labels for the KES pods.                                                                                                                       |
 

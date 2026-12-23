@@ -230,8 +230,8 @@ again (a new node, `imagePullPolicy: Always`, an evicted image) stays in
 `ImagePullBackOff`. The Operator upgrade replaces every pod, and with
 `imagePullPolicy: Always` each of them pulls. Move such tenants to the fork's MinIO,
 `ghcr.io/aursu/minio:<release>`, in the same change (step 2.2). KES: the fork's
-default is `ghcr.io/aursu/kes:2025-03-12T09-35-18Z.aursu.1`, upstream's last
-release rebuilt by the KES fork ([note 11](notes/11-default-images.md)); upstream's
+default is `ghcr.io/aursu/kes:2025-03-12T09-35-18Z.aursu.2`, upstream's last
+release rebuilt by the KES fork with its fixes ([note 11](notes/11-default-images.md)); upstream's
 `quay.io/minio/kes:2025-03-12T09-35-18Z` is still served, `docker.io/minio/kes`
 is not.
 
@@ -307,7 +307,7 @@ For each tenant, in Git with Argo CD:
   re-creates the StatefulSets with the new policy and keeps the pods (2.5);
 - set `spec.image` to the fork's MinIO, e.g.
   `ghcr.io/aursu/minio:RELEASE.2026-12-18T14-49-06Z.aursu.18`, and `spec.kes.image`
-  to `ghcr.io/aursu/kes:2025-03-12T09-35-18Z.aursu.1` if the tenant has KES.
+  to `ghcr.io/aursu/kes:2025-03-12T09-35-18Z.aursu.2` if the tenant has KES.
 
 The running servers do not see any of it: they keep the environment and the
 binary they started with.

@@ -123,3 +123,7 @@ A release `v7.1.1-aursu.<N>` is a pull request, then a tag; the tag starts
 | 69 | [the CRD reference with status, generated and checked in CI](notes/69-crd-reference-status.md) |
 | 70 | [default MinIO image aursu.19](notes/70-default-minio-aursu19.md) |
 | 71 | [the Operator's own documents checked against the code](notes/71-docs-audit.md) |
+| 72 | [SFTP needs TLS: the Operator refuses the combination](notes/72-sftp-needs-tls.md) |
+| 73 | [the StatefulSet restart mode is gone](notes/73-remove-statefulset-restart-mode.md) |
+| 74 | [charts, manifest and API comments: the findings of the docs audits](notes/74-chart-and-comment-cleanup.md) |
+| 75 | [default KES image aursu.2](notes/75-default-kes-aursu2.md) |
