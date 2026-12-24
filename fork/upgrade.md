@@ -1,7 +1,7 @@
 # Upgrading a cluster from the upstream Operator
 
 How to replace a running upstream MinIO Operator (`v6.0.x`, `v7.0.x`, `v7.1.x`)
-with this fork's `v7.1.1-aursu.19` on a cluster that already has tenants, and how to
+with this fork's `v7.1.1-aursu.20` on a cluster that already has tenants, and how to
 move the tenants to the fork's MinIO image in the same step. Upgrading from an
 earlier release of this fork is at the end. A new installation, the Argo CD
 Application, and how a tenant behaves when its servers restart are in
@@ -71,7 +71,14 @@ on SFTP without TLS, and it no longer has the `v1.min.io/restarts: statefulset`
 mode: the Operator restarts the pods of every Tenant itself.
 `v7.1.1-aursu.19` keeps the default MinIO image of `.18` and has the KES fork's
 `2025-03-12T09-35-18Z.aursu.2` as its default KES image: read "KES aursu.2" at the
-end if a tenant has KES. Upgrading from `.7` … `.18` is at the end.
+end if a tenant has KES.
+`v7.1.1-aursu.20` has a new default MinIO image,
+`RELEASE.2026-12-24T09-32-06Z.aursu.20`, a security release (one request could
+exhaust a server's memory, a captured request could be replayed with another body,
+batch expire deleted locked versions): read "MinIO aursu.20" at the end. It also
+fixes Tenants that stopped the Operator or a neighbouring Tenant, and its Tenant
+CRD lists the Pod fields of `k8s.io/api` v0.35. Upgrading from `.7` … `.19` is at the
+end.
 
 ## What changes for a tenant
 
@@ -308,7 +315,7 @@ For each tenant, in Git with Argo CD:
   install has [note 20](notes/20-pool-statefulset-recreate.md) (1.3): the Operator
   re-creates the StatefulSets with the new policy and keeps the pods (2.5);
 - set `spec.image` to the fork's MinIO, e.g.
-  `ghcr.io/aursu/minio:RELEASE.2026-12-20T17-23-16Z.aursu.19`, and `spec.kes.image`
+  `ghcr.io/aursu/minio:RELEASE.2026-12-24T09-32-06Z.aursu.20`, and `spec.kes.image`
   to `ghcr.io/aursu/kes:2025-03-12T09-35-18Z.aursu.2` if the tenant has KES.
 
 The running servers do not see any of it: they keep the environment and the
@@ -802,6 +809,41 @@ MinIO image do not change.
   `MINIO_CONSOLE_TLS_ENABLE` on the Operator, which no code read.
 
 From `.17` or earlier straight to `.19`: what the steps above say up to `.18`.
+
+From `.19` to `.20` ([notes 76](notes/76-crd-doc-quote.md)–[85](notes/85-default-minio-aursu20.md)):
+the ClusterRole and the default KES image do not change.
+
+- the sidecar image moves to the `.20` tag, patched into the running pods one pod
+  at a time: no MinIO server restarts;
+- a tenant without `spec.image` moves to `.20`'s default MinIO image, aursu.20:
+  pulled first, checked, then patched into every pod at once, only the `minio`
+  containers restarting. Set `spec.image` first if it should not, and read "MinIO
+  aursu.20" below first. With notification targets, each server answers 503 to
+  object requests until it has loaded its bucket rules;
+- **the Tenant CRD changes**: it now lists the Pod fields of `k8s.io/api` v0.35
+  that it lacked (env `fileKeyRef`, the projected volume source `podCertificate`, the
+  container's `stopSignal` and `restartPolicyRules`). Up to `.19` the API server
+  dropped them from a Tenant without an error. The chart applies the CRD with
+  `operator.installCRDs: true`, as the Kustomize install does. A Tenant whose
+  manifest sets one of these fields keeps it once it is applied again after the
+  upgrade (Argo CD does so at its next sync): its pod template changes, and the
+  pods are replaced one pod at a time ([note 82](notes/82-crd-manifests.md));
+- a Tenant with `spec.pools: []`, or with KES and a client certificate of type
+  `""` or `cert-manager.io/v1`, no longer puts the Operator into
+  `CrashLoopBackOff`: the first is refused, the second gets the right keys of
+  its Secret, and a panic in one sync is logged and retried instead of ending
+  the process ([note 77](notes/77-tenant-panics.md));
+- a second Tenant in a namespace is refused in its own status and no longer
+  stops the syncs of the first one ([note 79](notes/79-second-tenant-in-namespace.md));
+- a `status.waitingOnReady` left by an Operator up to `.17` is cleared and no
+  longer turns off the certificate checks of every Tenant ([note
+  78](notes/78-waiting-on-ready.md));
+- a Tenant with SFTP and no TLS that mounts the host key at `/tmp/certs` through
+  `additionalVolumes`, refused by `.18` and `.19`, is accepted again ([note
+  80](notes/80-sftp-host-key-volume.md)).
+
+From `.18` or earlier straight to `.20`: what the steps above say up to `.19`,
+with aursu.20 as the default MinIO image where they say aursu.19 or earlier.
 
 ## MinIO aursu.14
 
