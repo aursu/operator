@@ -134,3 +134,5 @@ A release `v7.1.1-aursu.<N>` is a pull request, then a tag; the tag starts
 | 80 | [SFTP without TLS: a host key mounted through `additionalVolumes` is accepted](notes/80-sftp-host-key-volume.md) |
 | 81 | [the upgrade of a StatefulSet-mode Tenant: a test and the guide](notes/81-upgrade-from-statefulset-mode.md) |
 | 82 | [CRD manifests regenerated, and checked in CI](notes/82-crd-manifests.md) |
+| 83 | [Kind suite on mc aursu.11](notes/83-test-mc-aursu11.md) |
+| 84 | [CRD reference: the fork's links and default images at the source](notes/84-crd-reference-fork-links.md) |
