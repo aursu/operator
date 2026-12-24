@@ -17,15 +17,30 @@
 package v2
 
 import (
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 )
 
 // SFTP needs the TLS private key as its host key (fork note 72).
 func TestTenant_ValidateSFTP(t *testing.T) {
 	on, off := true, false
 	external := []*LocalCertificateReference{{Name: "tenant-tls"}}
+	// A pool that Validate accepts, so that a case without an error passes
+	// every check of Validate, not only the SFTP one (fork note 77).
+	pool := Pool{
+		Name:             "pool-0",
+		Servers:          4,
+		VolumesPerServer: 1,
+		VolumeClaimTemplate: &corev1.PersistentVolumeClaim{Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+			Resources: corev1.VolumeResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")},
+			},
+		}},
+	}
 	tests := []struct {
 		name       string
 		sftp       *bool
@@ -43,7 +58,7 @@ func TestTenant_ValidateSFTP(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			tenant := &Tenant{Spec: TenantSpec{
-				Pools:              []Pool{},
+				Pools:              []Pool{pool},
 				Configuration:      &corev1.LocalObjectReference{Name: "tenant-env"},
 				RequestAutoCert:    tt.autoCert,
 				ExternalCertSecret: tt.externalTL,
@@ -52,9 +67,12 @@ func TestTenant_ValidateSFTP(t *testing.T) {
 			if err := tenant.validateSFTP(); (err != nil) != tt.wantErr {
 				t.Fatalf("validateSFTP() error = %v, wantErr %v", err, tt.wantErr)
 			}
-			// Validate refuses it before it looks at the pools.
-			if err := tenant.Validate(); (err != nil) != tt.wantErr {
+			err := tenant.Validate()
+			if (err != nil) != tt.wantErr {
 				t.Fatalf("Validate() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if err != nil && !strings.Contains(err.Error(), "features.enableSFTP needs TLS") {
+				t.Fatalf("Validate() refused for another reason: %v", err)
 			}
 		})
 	}

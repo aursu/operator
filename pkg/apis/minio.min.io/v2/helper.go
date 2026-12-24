@@ -422,7 +422,9 @@ func (t *Tenant) ConsoleServerHost() string {
 
 // MinIOHeadlessServiceHost returns headless service Host for current Tenant
 func (t *Tenant) MinIOHeadlessServiceHost() string {
-	if t.Spec.Pools[0].Servers == 1 {
+	// No pool: Validate refuses such a tenant, but callers outside the
+	// tenant sync must not panic on it (fork note 77).
+	if len(t.Spec.Pools) == 0 || t.Spec.Pools[0].Servers == 1 {
 		msg := "Please set the server count > 1"
 		klog.V(2).Info(msg)
 		return ""
@@ -728,7 +730,9 @@ func (z *Pool) Validate(zi int) error {
 
 // Validate returns an error if any configuration of the MinIO Tenant is invalid
 func (t *Tenant) Validate() error {
-	if t.Spec.Pools == nil {
+	// An empty list, "pools: []", is refused as well as a missing one: the
+	// sync indexes the first pool (fork note 77).
+	if len(t.Spec.Pools) == 0 {
 		return errors.New("pools must be configured")
 	}
 
