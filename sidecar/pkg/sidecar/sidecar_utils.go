@@ -18,8 +18,13 @@ package sidecar
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -70,35 +75,47 @@ func StartSideCar(tenantName string) {
 	controller.probeServer = configureProbesServer(tenant)
 	controller.sidecar = configureSidecarServer(controller)
 
-	stopControllerCh := make(chan struct{})
+	// SIGTERM is how the kubelet stops the container when the pod is
+	// deleted: stop serving and exit 0, so the pod does not end Failed
+	// (fork note 87).
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := serveUntilDone(ctx, controller.ws, controller.probeServer, controller.sidecar); err != nil {
+		klog.Fatal(err)
+	}
+	log.Println("Sidecar stopped")
+}
 
-	defer close(stopControllerCh)
+// sidecarShutdownTimeout bounds how long the servers may take to finish
+// their requests once the sidecar is told to stop.
+const sidecarShutdownTimeout = 5 * time.Second
 
-	go func() {
-		if err = controller.ws.ListenAndServe(); err != nil {
-			// if the web server exits,
-			klog.Error(err)
-			close(stopControllerCh)
-		}
-	}()
+// serveUntilDone runs the servers until ctx is done, then shuts them down and
+// returns nil. A server that stops on its own ends the others and is returned
+// as an error.
+func serveUntilDone(ctx context.Context, servers ...*http.Server) error {
+	serverErr := make(chan error, len(servers))
+	for _, srv := range servers {
+		go func(srv *http.Server) {
+			serverErr <- srv.ListenAndServe()
+		}(srv)
+	}
 
-	go func() {
-		if err = controller.probeServer.ListenAndServe(); err != nil {
-			// if the web server exits,
-			klog.Error(err)
-			close(stopControllerCh)
-		}
-	}()
+	var failed error
+	select {
+	case failed = <-serverErr:
+	case <-ctx.Done():
+	}
 
-	go func() {
-		if err = controller.sidecar.ListenAndServe(); err != nil {
-			// if the web server exits,
-			klog.Error(err)
-			close(stopControllerCh)
-		}
-	}()
-
-	<-stopControllerCh
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), sidecarShutdownTimeout)
+	defer cancel()
+	for _, srv := range servers {
+		_ = srv.Shutdown(shutdownCtx)
+	}
+	if failed != nil && !errors.Is(failed, http.ErrServerClosed) {
+		return failed
+	}
+	return nil
 }
 
 // Controller serves the sidecar's endpoints: bucket DNS, probes and the
