@@ -130,3 +130,4 @@ A release `v7.1.1-aursu.<N>` is a pull request, then a tag; the tag starts
 | 76 | [CRD reference: a stray quote in `pools.securityContext`](notes/76-crd-doc-quote.md) |
 | 77 | [one Tenant can no longer stop the Operator](notes/77-tenant-panics.md) |
 | 78 | [`status.waitingOnReady` no longer turns off certificate checks](notes/78-waiting-on-ready.md) |
+| 79 | [a second Tenant in a namespace no longer stops the first](notes/79-second-tenant-in-namespace.md) |
