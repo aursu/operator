@@ -537,26 +537,6 @@ func (t *Tenant) MinIOServerEndpoint() string {
 	return u.String()
 }
 
-// MinIOHealthCheck check MinIO cluster health
-func (t *Tenant) MinIOHealthCheck(tr *http.Transport) bool {
-	if tr.TLSClientConfig != nil {
-		tr.TLSClientConfig.InsecureSkipVerify = true
-	}
-
-	clnt, err := madmin.NewAnonymousClient(t.MinIOServerHostAddress(), t.TLS())
-	if err != nil {
-		return false
-	}
-	clnt.SetCustomTransport(tr)
-
-	result, err := clnt.Healthy(context.Background(), madmin.HealthOpts{})
-	if err != nil {
-		return false
-	}
-
-	return result.Healthy
-}
-
 // NewMinIOAdmin initializes a new madmin.Client for operator interaction
 func (t *Tenant) NewMinIOAdmin(minioSecret map[string][]byte, tr *http.Transport) (*madmin.AdminClient, error) {
 	return t.NewMinIOAdminForAddress("", minioSecret, tr)

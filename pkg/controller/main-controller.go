@@ -114,9 +114,6 @@ const (
 // ErrMinIONotReady is the error returned when MinIO is not Ready
 var ErrMinIONotReady = fmt.Errorf("MinIO is not ready")
 
-// ErrMinIORestarting is the error returned when MinIO is restarting
-var ErrMinIORestarting = fmt.Errorf("MinIO is restarting")
-
 // Controller struct watches the Kubernetes API for changes to Tenant resources
 type Controller struct {
 	// podName is the identifier of this instance
