@@ -90,7 +90,7 @@ type Features struct {
 	//
 	// Starts minio server with SFTP support. +
 	//
-	// Needs TLS (`requestAutoCert` or `externalCertSecret`): the SFTP server uses the TLS private key as its host key. The Operator refuses a tenant with SFTP and without TLS.
+	// Needs TLS (`requestAutoCert` or `externalCertSecret`): the SFTP server uses the TLS private key as its host key. Without TLS, mount the host key at `/tmp/certs/private.key` through `additionalVolumes` and `additionalVolumeMounts`; the Operator refuses a tenant with SFTP and neither.
 	EnableSFTP *bool `json:"enableSFTP,omitempty"`
 }
 
