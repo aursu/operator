@@ -1278,7 +1278,7 @@ Health Message regarding the State of the tenant
 |*`waitingOnReady`* __link:https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#time-v1-meta[$$Time$$]__ 
 |*Optional* +
 
-If set, we will wait until cleared for up a given time
+Set by an Operator up to v7.1.1-aursu.17 while MinIO restarted. The Operator no longer sets it and clears a value it finds.
 
 |*`usage`* __xref:{anchor_prefix}-github-com-minio-operator-pkg-apis-minio-min-io-v2-tenantusage[$$TenantUsage$$]__ 
 |*Optional* +
