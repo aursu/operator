@@ -133,3 +133,4 @@ A release `v7.1.1-aursu.<N>` is a pull request, then a tag; the tag starts
 | 79 | [a second Tenant in a namespace no longer stops the first](notes/79-second-tenant-in-namespace.md) |
 | 80 | [SFTP without TLS: a host key mounted through `additionalVolumes` is accepted](notes/80-sftp-host-key-volume.md) |
 | 81 | [the upgrade of a StatefulSet-mode Tenant: a test and the guide](notes/81-upgrade-from-statefulset-mode.md) |
+| 83 | [Kind suite on mc aursu.11](notes/83-test-mc-aursu11.md) |

@@ -30,10 +30,10 @@ DEV_TEST=$OPERATOR_DEV_TEST
 TEST_MINIO_REPOSITORY="${TEST_MINIO_REPOSITORY:-ghcr.io/aursu/minio}"
 TEST_MINIO_TAG="${TEST_MINIO_TAG:-RELEASE.2026-12-20T17-23-16Z.aursu.19}"
 TEST_MINIO_IMAGE="${TEST_MINIO_REPOSITORY}:${TEST_MINIO_TAG}"
-TEST_MC_RELEASE="${TEST_MC_RELEASE:-RELEASE.2026-12-15T01-27-25Z.aursu.9}"
+TEST_MC_RELEASE="${TEST_MC_RELEASE:-RELEASE.2026-12-23T23-53-53Z.aursu.11}"
 TEST_MC_IMAGE="${TEST_MC_IMAGE:-ghcr.io/aursu/mc:${TEST_MC_RELEASE}}"
 # sha256 of mc-linux-amd64 in that release (its mc-linux-amd64.sha256sum).
-TEST_MC_LINUX_AMD64_SHA256="cf4b0e218c21fd6108ea3259e5ce519d5fc1b1627c64eb5d242b7e50c3096d1a"
+TEST_MC_LINUX_AMD64_SHA256="119816244ebc9c95fffa05cd2baffa76147d61ea3829d5bbcaa1c23ee7efe57d"
 # The upstream Operator release the upgrade test starts from. Upstream is
 # archived, so this is its last release for good.
 UPSTREAM_OPERATOR_RELEASE="7.1.1"
