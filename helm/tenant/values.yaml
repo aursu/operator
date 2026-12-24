@@ -289,7 +289,8 @@ tenant:
     bucketDNS: false
     domains: { }
     # SFTP needs TLS (``requestAutoCert`` or ``externalCertSecret``): its host key is
-    # the TLS private key. The Operator refuses SFTP on a tenant without TLS.
+    # the TLS private key. Without TLS, mount the host key at /tmp/certs/private.key
+    # through ``additionalVolumes``; the Operator refuses SFTP with neither.
     enableSFTP: false
   ###
   # Deprecated. Array of objects describing one or more buckets to create during tenant provisioning.

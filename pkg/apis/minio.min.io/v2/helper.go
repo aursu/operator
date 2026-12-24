@@ -785,17 +785,34 @@ func (t *Tenant) Validate() error {
 }
 
 // validateSFTP refuses SFTP on a tenant without TLS (fork note 72). The SFTP
-// server's host key is the TLS private key, /tmp/certs/private.key, and that
-// file exists only with AutoCert or an external certificate; without either
-// MinIO exits at start on the missing key.
+// server's host key is /tmp/certs/private.key: the TLS private key with
+// AutoCert or an external certificate. A tenant without either may mount the
+// key there itself through additionalVolumes, which worked up to
+// v7.1.1-aursu.17 (fork note 80); without the key MinIO exits at start.
 func (t *Tenant) validateSFTP() error {
 	if t.Spec.Features == nil || t.Spec.Features.EnableSFTP == nil || !*t.Spec.Features.EnableSFTP {
 		return nil
 	}
-	if !t.TLS() {
-		return errors.New("features.enableSFTP needs TLS: the SFTP server uses the TLS private key as its host key; set requestAutoCert or externalCertSecret")
+	if !t.TLS() && !t.mountsSFTPHostKey() {
+		return errors.New("features.enableSFTP needs TLS: the SFTP server uses the TLS private key as its host key; set requestAutoCert or externalCertSecret, or mount the host key at /tmp/certs/private.key through additionalVolumes")
 	}
 	return nil
+}
+
+// mountsSFTPHostKey reports whether the tenant mounts a volume of its own at
+// the certificates directory or at the SFTP host key's path. NewPool adds
+// additionalVolumes and additionalVolumeMounts only when their counts are
+// equal, so with other counts nothing is mounted.
+func (t *Tenant) mountsSFTPHostKey() bool {
+	if len(t.Spec.AdditionalVolumeMounts) == 0 || len(t.Spec.AdditionalVolumes) != len(t.Spec.AdditionalVolumeMounts) {
+		return false
+	}
+	for _, mount := range t.Spec.AdditionalVolumeMounts {
+		if p := path.Clean(mount.MountPath); p == MinIOCertPath || p == path.Join(MinIOCertPath, certs.PrivateKeyFile) {
+			return true
+		}
+	}
+	return false
 }
 
 // OwnerRef returns the OwnerReference to be added to all resources created by Tenant
