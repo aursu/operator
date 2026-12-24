@@ -1151,3 +1151,76 @@ What concerns the tenant's KES configuration (`spec.kes.kesSecret`):
 
 MinIO talks to KES as before: the generate and decrypt APIs and the key status
 do not change. The Kind KES test runs aursu.2.
+
+## MinIO aursu.20
+
+`.20`'s default MinIO image, `RELEASE.2026-12-24T09-32-06Z.aursu.20`, is aursu.19
+with security fixes. One streaming PUT could exhaust a node's memory, and so
+could an anonymous DeleteObjects. A captured request could be replayed with
+another body. Batch expire deleted versions under Object Lock. The certificate
+sign-in mapped a certificate the client did not own. A restricted credential
+could lift its restriction through access keys. A PUT or DELETE of a bucket
+sub-resource could create or delete the bucket ([release
+notes](https://github.com/aursu/minio/blob/master/fork/releases/aursu.20.md)).
+Every tenant should run it. A tenant that moves to it from aursu.18 or earlier
+needs what "MinIO aursu.19" and the sections above it say.
+
+What concerns the tenant, its clients and this Operator:
+
+- **Requests now refused.**
+  - A request body over its handler's limit gets 400 `EntityTooLarge` instead
+    of being cut: 4 MiB or the parser's own limit, about 20 MiB for
+    CompleteMultipartUpload, 6.4 MB for DeleteObjects.
+  - An anonymous GET or HEAD with a `response-*` parameter gets 400. Signed and
+    presigned V4 requests keep the overrides.
+  - A key holding `__XLDIR__` gets 400 in every S3 call. An object stored
+    earlier with it in its name is still listed but can no longer be read,
+    overwritten or deleted through S3.
+  - A POST form with `x-amz-object-lock-*` fields gets 400. A POST never
+    applied them: set retention and legal hold with `PutObjectRetention` and
+    `PutObjectLegalHold`.
+  - A PUT or DELETE of a bucket sub-resource the server does not implement
+    gets 501 `NotImplemented`; it no longer creates or deletes the bucket.
+- **Restricted credentials.** An access key with its own policy, or an STS
+  session with a session policy, gets 403 for creating an access key or
+  changing another one, or its own policy, status or expiry. The sessions of
+  this Operator's STS endpoint carry a session policy (`AssumeRole` under the
+  tenant's credentials), so a workload that holds one creates no access keys.
+  Access keys created, or policies replaced, earlier through this path stay:
+  review them with `mc admin user svcacct ls` and `mc admin user svcacct info`.
+- **Rolling restarts with notification targets.** Until a restarted server has
+  loaded every bucket's notification rules, it answers 503
+  `XMinioServerNotInitialized` to object reads and writes, bucket creation and
+  deletion and the notification calls; listings and `HeadBucket` are served.
+  The pod is Ready during this scan (the readiness probe asks
+  `/minio/health/live`), and the Operator moves to the next pod once every pod
+  is Ready and every server sees every drive, without waiting for the scan. A
+  rolling restart of a tenant with targets therefore shows a short 503 window
+  on each pod, and two pods can be in it at once. S3 SDKs retry 503. A server
+  without targets is not held.
+- **Policies.** An internal user's IAM groups are now its `aws:groups`: a policy
+  that names groups in conditions starts to apply to the users of `spec.users`
+  and to other internal users. `admin:ForceUnlock` and `admin:InspectData` can
+  be named in a policy.
+- **Signature V2** can be switched off with `api signature_v2=off`; a later
+  release makes `off` the default. If the tenant's clients do not use V2, set
+  it now.
+- **The console.** An OpenID session lives while the provider renews it, at
+  most `MINIO_BROWSER_SESSION_DURATION` from sign-in (12 hours when it is not
+  set). An SSO sign-in begun before the upgrade starts again.
+- **What earlier releases let through stays.** Versions deleted by batch
+  expire, empty buckets deleted by a sub-resource request and data written past
+  a policy are not restored.
+- **The Operator** is not affected:
+  - It signs with Signature V4, and its requests to the tenant are far below the
+    body limits.
+  - It creates users and sets policies with the tenant's root credentials, not
+    with a restricted credential.
+  - It creates the buckets of `spec.buckets` with minio-go, which retries a 503
+    up to ten times; a bucket still not created is tried again on the next
+    sync.
+
+  The Kind suite runs on aursu.20, and its hotfix update moves a tenant from
+  aursu.19 to aursu.20. Nothing to change in the Tenant.
+- **The bundled `mc`** moves from aursu.9 to aursu.11: `--expiry-duration` takes
+  days, and `mc idp ldap accesskey sts-revoke` takes a login name.

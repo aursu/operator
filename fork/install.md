@@ -12,7 +12,7 @@ the chart follows it.
 | Chart | `helm/operator` in this repository, at the release tag. Charts are not published to a Helm or OCI registry yet: install from git. |
 | Operator image | `ghcr.io/aursu/minio/operator:v7.1.1-aursu.19` |
 | Sidecar image (init container and sidecar of every tenant pod) | `ghcr.io/aursu/minio/operator-sidecar:v7.1.1-aursu.19`. The Operator picks it from its own release tag ([note 11](notes/11-default-images.md)); `operator.sidecarImage` is empty by default. |
-| Default MinIO image for new tenants | `ghcr.io/aursu/minio:RELEASE.2026-12-20T17-23-16Z.aursu.19` |
+| Default MinIO image for new tenants | `ghcr.io/aursu/minio:RELEASE.2026-12-24T09-32-06Z.aursu.20` |
 | Default KES image (`spec.kes` without `image`) | `ghcr.io/aursu/kes:2025-03-12T09-35-18Z.aursu.2`, from the KES fork, aursu/minio-kes |
 | CRDs | `Tenant` and `PolicyBinding`, rendered by the chart (`operator.installCRDs: true`) |
 

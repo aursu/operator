@@ -28,7 +28,7 @@ DEV_TEST=$OPERATOR_DEV_TEST
 # is denied, dl.min.io answers 410. The tests use the releases of the forks
 # this Operator is maintained for, aursu/minio and aursu/mc.
 TEST_MINIO_REPOSITORY="${TEST_MINIO_REPOSITORY:-ghcr.io/aursu/minio}"
-TEST_MINIO_TAG="${TEST_MINIO_TAG:-RELEASE.2026-12-20T17-23-16Z.aursu.19}"
+TEST_MINIO_TAG="${TEST_MINIO_TAG:-RELEASE.2026-12-24T09-32-06Z.aursu.20}"
 TEST_MINIO_IMAGE="${TEST_MINIO_REPOSITORY}:${TEST_MINIO_TAG}"
 TEST_MC_RELEASE="${TEST_MC_RELEASE:-RELEASE.2026-12-23T23-53-53Z.aursu.11}"
 TEST_MC_IMAGE="${TEST_MC_IMAGE:-ghcr.io/aursu/mc:${TEST_MC_RELEASE}}"

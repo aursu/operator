@@ -136,3 +136,4 @@ A release `v7.1.1-aursu.<N>` is a pull request, then a tag; the tag starts
 | 82 | [CRD manifests regenerated, and checked in CI](notes/82-crd-manifests.md) |
 | 83 | [Kind suite on mc aursu.11](notes/83-test-mc-aursu11.md) |
 | 84 | [CRD reference: the fork's links and default images at the source](notes/84-crd-reference-fork-links.md) |
+| 85 | [default MinIO image aursu.20](notes/85-default-minio-aursu20.md) |

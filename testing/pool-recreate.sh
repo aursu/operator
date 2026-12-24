@@ -38,8 +38,8 @@ tenant_selector="v1.min.io/tenant=${tenant}"
 # the Operator takes the path of an image change (the image patched into the
 # running pods, fork note 32) without servers of two versions waiting for each
 # other. Update it with TEST_MINIO_TAG.
-same_image_tag="RELEASE.2026-12-20T17-23-16Z.aursu.19"
-same_image="${TEST_MINIO_REPOSITORY}@sha256:36e098bfa8b359c87c52c23a292ff3f4e913dccf9c3e76f2239f30e4d7fde5e5"
+same_image_tag="RELEASE.2026-12-24T09-32-06Z.aursu.20"
+same_image="${TEST_MINIO_REPOSITORY}@sha256:bc63fc690e550963f4665ed01e9095776e5ded9792a63006f241a6bce1235b52"
 
 # name, uid and restart count of the minio container, one line per pod
 function pods_state() {
