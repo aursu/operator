@@ -128,4 +128,5 @@ A release `v7.1.1-aursu.<N>` is a pull request, then a tag; the tag starts
 | 74 | [charts, manifest and API comments: the findings of the docs audits](notes/74-chart-and-comment-cleanup.md) |
 | 75 | [default KES image aursu.2](notes/75-default-kes-aursu2.md) |
 | 76 | [CRD reference: a stray quote in `pools.securityContext`](notes/76-crd-doc-quote.md) |
+| 77 | [one Tenant can no longer stop the Operator](notes/77-tenant-panics.md) |
 | 79 | [a second Tenant in a namespace no longer stops the first](notes/79-second-tenant-in-namespace.md) |
