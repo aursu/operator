@@ -4,7 +4,7 @@
 [id="{p}-api-reference"]
 == API Reference
 
-:minio-image: https://github.com/aursu/minio/pkgs/container/minio[ghcr.io/aursu/minio:RELEASE.2026-12-20T17-23-16Z.aursu.19]
+:minio-image: https://github.com/aursu/minio/pkgs/container/minio[ghcr.io/aursu/minio:RELEASE.2026-12-24T09-32-06Z.aursu.20]
 :kes-image: https://github.com/aursu/minio-kes/pkgs/container/kes[ghcr.io/aursu/kes:2025-03-12T09-35-18Z.aursu.2]
 
 
