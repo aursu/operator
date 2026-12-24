@@ -33,7 +33,7 @@ operator:
   #
   #    image:
   #      repository: ghcr.io/aursu/minio/operator
-  #      tag: v7.1.1-aursu.20
+  #      tag: v7.1.1-aursu.21
   #      pullPolicy: IfNotPresent
   #
   # The chart also supports specifying an image based on digest value:
@@ -47,7 +47,7 @@ operator:
   #
   image:
     repository: ghcr.io/aursu/minio/operator
-    tag: v7.1.1-aursu.20
+    tag: v7.1.1-aursu.21
     pullPolicy: IfNotPresent
   ###
   # Specify the sidecar container image to deploy on tenant pods for init container and sidecar.
@@ -62,7 +62,7 @@ operator:
   #
   #    sidecarImage:
   #      repository: ghcr.io/aursu/minio/operator-sidecar
-  #      tag: v7.1.1-aursu.20
+  #      tag: v7.1.1-aursu.21
   #
   # The chart also supports specifying an image based on digest value:
   #

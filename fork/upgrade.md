@@ -1,7 +1,7 @@
 # Upgrading a cluster from the upstream Operator
 
 How to replace a running upstream MinIO Operator (`v6.0.x`, `v7.0.x`, `v7.1.x`)
-with this fork's `v7.1.1-aursu.20` on a cluster that already has tenants, and how to
+with this fork's `v7.1.1-aursu.21` on a cluster that already has tenants, and how to
 move the tenants to the fork's MinIO image in the same step. Upgrading from an
 earlier release of this fork is at the end. A new installation, the Argo CD
 Application, and how a tenant behaves when its servers restart are in
@@ -77,7 +77,11 @@ end if a tenant has KES.
 exhaust a server's memory, a captured request could be replayed with another body,
 batch expire deleted locked versions): read "MinIO aursu.20" at the end. It also
 fixes Tenants that stopped the Operator or a neighbouring Tenant, and its Tenant
-CRD lists the Pod fields of `k8s.io/api` v0.35. Upgrading from `.7` … `.19` is at the
+CRD lists the Pod fields of `k8s.io/api` v0.35.
+`v7.1.1-aursu.21` is the code of `.20` with two changes: the sidecar exits 0 on
+SIGTERM, so a deleted MinIO pod no longer ends in phase `Failed`, and the
+`--hosts-template` flag, which no release could run with, is removed. Its default
+MinIO and KES images are those of `.20`. Upgrading from `.7` … `.20` is at the
 end.
 
 ## What changes for a tenant
@@ -844,6 +848,22 @@ the ClusterRole and the default KES image do not change.
 
 From `.18` or earlier straight to `.20`: what the steps above say up to `.19`,
 with aursu.20 as the default MinIO image where they say aursu.19 or earlier.
+
+From `.20` to `.21` ([notes 86](notes/86-remove-hosts-template.md),
+[87](notes/87-sidecar-sigterm-exit.md)): the ClusterRole, the CRDs and the default
+MinIO and KES images do not change.
+
+- the sidecar image moves to the `.21` tag, patched into the running pods one pod
+  at a time: no MinIO server restarts;
+- the new sidecar stops its servers on SIGTERM (at most 5 seconds) and exits 0:
+  a deleted MinIO pod no longer ends in phase `Failed`. A sidecar server that
+  stops on its own now makes the sidecar exit non-zero with that server's error,
+  where `.20` panicked ([note 87](notes/87-sidecar-sigterm-exit.md));
+- the Operator's `--hosts-template` flag is removed. No release could run with
+  it: the Operator exited 1 with `flag provided but not defined`. A deployment
+  that passes it cannot have been running ([note 86](notes/86-remove-hosts-template.md)).
+
+From `.19` or earlier straight to `.21`: what the steps above say up to `.20`.
 
 ## MinIO aursu.14
 
