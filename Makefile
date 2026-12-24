@@ -18,6 +18,13 @@ HELM_TEMPLATES=$(HELM_HOME)/templates
 KUSTOMIZE_HOME=resources
 KUSTOMIZE_CRDS=$(KUSTOMIZE_HOME)/base/crds/
 
+# The default images the CRD reference names ({minio-image}, {kes-image}) are
+# the Operator's: make regen-crd-docs writes them over the placeholders
+# DefaultMinIOImage and DefaultKESImage of docs/templates/asciidoctor/gv_list.tpl.
+CRD_DOCS_CONSTANTS=pkg/apis/minio.min.io/v2/constants.go
+CRD_DOCS_MINIO_IMAGE=$(shell sed -n 's/^const DefaultMinIOImage = "\(.*\)"$$/\1/p' $(CRD_DOCS_CONSTANTS))
+CRD_DOCS_KES_IMAGE=$(shell sed -n 's/^const DefaultKESImage = "\(.*\)"$$/\1/p' $(CRD_DOCS_CONSTANTS))
+
 # The CRD reference generator; a new version changes docs/*_crd.adoc, which
 # CI checks against the types (.github/crd-check.py, fork note 69).
 CRD_REF_DOCS_VERSION=v0.3.0
@@ -90,9 +97,13 @@ regen-crd:
 	done
 
 regen-crd-docs:
+	@test -n "$(CRD_DOCS_MINIO_IMAGE)" && test -n "$(CRD_DOCS_KES_IMAGE)" || { echo "no DefaultMinIOImage or DefaultKESImage in $(CRD_DOCS_CONSTANTS)" >&2; exit 1; }
 	@echo "Installing crd-ref-docs" && GO111MODULE=on go install github.com/elastic/crd-ref-docs@$(CRD_REF_DOCS_VERSION)
 	@${GOPATH}/bin/crd-ref-docs --source-path=./pkg/apis/minio.min.io/v2  --config=docs/templates/config.yaml --renderer=asciidoctor --output-path=docs/tenant_crd.adoc --templates-dir=docs/templates/asciidoctor/
 	@${GOPATH}/bin/crd-ref-docs --source-path=./pkg/apis/sts.min.io/v1beta1  --config=docs/templates/config.yaml --renderer=asciidoctor --output-path=docs/policybinding_crd.adoc --templates-dir=docs/templates/asciidoctor/
+	@for adoc in docs/tenant_crd.adoc docs/policybinding_crd.adoc; do \
+		sed -e 's#\[DefaultMinIOImage\]$$#[$(CRD_DOCS_MINIO_IMAGE)]#' -e 's#\[DefaultKESImage\]$$#[$(CRD_DOCS_KES_IMAGE)]#' $$adoc > $$adoc.tmp && mv $$adoc.tmp $$adoc; \
+	done
 
 generate-code:
 	@./k8s/update-codegen.sh
