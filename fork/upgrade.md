@@ -718,8 +718,11 @@ the default MinIO and KES images do not change.
   false` and no `externalCertSecret`) is refused: the Operator writes `features.enableSFTP
   needs TLS: …` into `status.currentState` and creates or changes none of its
   StatefulSets. Such a Tenant did not run before either: its MinIO exited at start
-  on the missing SFTP host key, which is the TLS private key. Turn on TLS or turn
-  off SFTP. To list these Tenants before the upgrade:
+  on the missing SFTP host key, which is the TLS private key. The exception is a
+  Tenant that mounts the host key itself at `/tmp/certs` through
+  `additionalVolumes`: it ran, `.18` and `.19` refuse it, and from `.20` it is
+  accepted again (note 80). Turn on TLS or turn off SFTP. To list these Tenants
+  before the upgrade:
 
   ```sh
   kubectl get tenants -A -o json | jq -r '.items[]
