@@ -98,7 +98,7 @@ type Features struct {
 //
 // The following parameters are specific to the `minio.min.io/v2` MinIO CRD API `spec` definition added as part of the MinIO Operator v4.0.0. +
 //
-// For more complete documentation on this object, see the https://min.io/docs/minio/kubernetes/upstream/operations/installation.html[MinIO Kubernetes Documentation]. +
+// For more complete documentation on this object, see the https://aursu.github.io/minio/operations/deployments/kubernetes.html[MinIO Kubernetes Documentation]. +
 type TenantSpec struct {
 	// *Required* +
 	// +listType=map
@@ -108,7 +108,7 @@ type TenantSpec struct {
 	//
 	// The MinIO Tenant `spec` *must have* at least *one* element in the `pools` array. +
 	//
-	// See the https://min.io/docs/minio/kubernetes/upstream/operations/install-deploy-manage/deploy-minio-tenant.html[MinIO Operator CRD] reference for the `pools` object for examples and more complete documentation.
+	// See https://aursu.github.io/minio/operations/deployments/k8s-deploy-minio-tenant-on-kubernetes.html[Deploy a MinIO Tenant] for examples of the `pools` object and more complete documentation.
 	Pools []Pool `json:"pools"`
 	// *Optional* +
 	//
@@ -144,7 +144,7 @@ type TenantSpec struct {
 	//
 	// * - `type` - Specify `kubernetes.io/tls` +
 	//
-	// See the https://min.io/docs/minio/kubernetes/upstream/operations/install-deploy-manage/deploy-minio-tenant.html#create-tenant-security-section[MinIO Operator CRD] reference for examples and more complete documentation on configuring TLS for MinIO Tenants.
+	// See https://aursu.github.io/minio/operations/network-encryption.html#minio-tls-kubernetes[Network Encryption (TLS)] for examples and more complete documentation on configuring TLS for MinIO Tenants.
 	// +optional
 	ExternalCertSecret []*LocalCertificateReference `json:"externalCertSecret,omitempty"`
 	// *Optional* +
@@ -159,12 +159,12 @@ type TenantSpec struct {
 	//
 	// * - `type` - Specify `kubernetes.io/tls`. +
 	//
-	// See the https://min.io/docs/minio/kubernetes/upstream/operations/install-deploy-manage/deploy-minio-tenant.html#create-tenant-security-section[MinIO Operator CRD] reference for examples and more complete documentation on configuring TLS for MinIO Tenants.
+	// See https://aursu.github.io/minio/operations/network-encryption.html#minio-tls-kubernetes[Network Encryption (TLS)] for examples and more complete documentation on configuring TLS for MinIO Tenants.
 	// +optional
 	ExternalCaCertSecret []*LocalCertificateReference `json:"externalCaCertSecret,omitempty"`
 	// *Optional* +
 	//
-	// Enables mTLS authentication between the MinIO Tenant pods and https://github.com/minio/kes[MinIO KES]. *Required* for enabling connectivity between the MinIO Tenant and MinIO KES. +
+	// Enables mTLS authentication between the MinIO Tenant pods and https://github.com/aursu/minio-kes[MinIO KES]. *Required* for enabling connectivity between the MinIO Tenant and MinIO KES. +
 	//
 	// Specify a https://kubernetes.io/docs/concepts/configuration/secret/[Kubernetes TLS secrets]. The MinIO Operator copies the specified certificate to every MinIO server pod in the tenant. The secret *must* contain the following fields: +
 	//
@@ -172,11 +172,11 @@ type TenantSpec struct {
 	//
 	// * `type` - Specify `kubernetes.io/tls` +
 	//
-	// The specified certificate *must* correspond to an identity on the KES server. See the https://github.com/minio/kes/wiki/Configuration#policy-configuration[KES Wiki] for more information on KES identities. +
+	// The specified certificate *must* correspond to an identity on the KES server. See the https://aursu.github.io/minio/kes/tutorials/configuration/#policy-configuration[KES configuration] for more information on KES identities. +
 	//
 	// If deploying KES with the MinIO Operator, include the hash of the certificate as part of the <<k8s-api-github-com-minio-operator-pkg-apis-minio-min-io-v2-kesconfig,`kes`>> object specification. +
 	//
-	// See the https://min.io/docs/minio/kubernetes/upstream/operations/install-deploy-manage/deploy-minio-tenant.html#create-tenant-security-section[MinIO Operator CRD] reference for examples and more complete documentation on configuring TLS for MinIO Tenants.
+	// See https://aursu.github.io/minio/operations/network-encryption.html#minio-tls-kubernetes[Network Encryption (TLS)] for examples and more complete documentation on configuring TLS for MinIO Tenants.
 	//
 	// +optional
 	ExternalClientCertSecret *LocalCertificateReference `json:"externalClientCertSecret,omitempty"`
@@ -233,7 +233,7 @@ type TenantSpec struct {
 	//
 	// If `requestAutoCert` is set to `false` *and* `externalCertSecret` is omitted, the MinIO Tenant deploys *without* TLS enabled.
 	//
-	// See the https://min.io/docs/minio/kubernetes/upstream/operations/install-deploy-manage/deploy-minio-tenant.html#create-tenant-security-section[MinIO Operator CRD] reference for examples and more complete documentation on configuring TLS for MinIO Tenants.
+	// See https://aursu.github.io/minio/operations/network-encryption.html#minio-tls-kubernetes[Network Encryption (TLS)] for examples and more complete documentation on configuring TLS for MinIO Tenants.
 	// +optional
 	RequestAutoCert *bool `json:"requestAutoCert,omitempty"`
 
@@ -266,7 +266,7 @@ type TenantSpec struct {
 	CertConfig *CertificateConfig `json:"certConfig,omitempty"`
 	// *Optional* +
 	//
-	// Directs the MinIO Operator to deploy the https://github.com/minio/kes[MinIO Key Encryption Service] (KES) using the specified configuration. The MinIO KES supports performing server-side encryption of objects on the MiNIO Tenant. +
+	// Directs the MinIO Operator to deploy the https://github.com/aursu/minio-kes[MinIO Key Encryption Service] (KES) using the specified configuration. The MinIO KES supports performing server-side encryption of objects on the MiNIO Tenant. +
 	//
 	//
 	//+optional
@@ -756,7 +756,7 @@ type CustomCertificateConfig struct {
 
 // Pool (`pools`) defines a MinIO server pool on a Tenant. Each pool consists of a set of MinIO server pods which "pool" their storage resources for supporting object storage and retrieval requests. Each server pool is independent of all others and supports horizontal scaling of available storage resources in the MinIO Tenant. +
 //
-// See the https://min.io/docs/minio/kubernetes/upstream/operations/install-deploy-manage/deploy-minio-tenant.html#procedure-command-line[MinIO Operator CRD] reference for the `pools` object for examples and more complete documentation. +
+// See https://aursu.github.io/minio/operations/deployments/k8s-deploy-minio-tenant-on-kubernetes.html[Deploy a MinIO Tenant] for examples of the `pools` object and more complete documentation. +
 type Pool struct {
 	// *Required*
 	// +kubebuilder:validation:Required
@@ -862,7 +862,7 @@ type AuditConfig struct {
 	DiskCapacityGB *int `json:"diskCapacityGB,omitempty"`
 }
 
-// KESConfig (`kes`) defines the configuration of the https://github.com/minio/kes[MinIO Key Encryption Service] (KES) StatefulSet deployed as part of the MinIO Tenant. KES supports Server-Side Encryption of objects using an external Key Management Service (KMS). +
+// KESConfig (`kes`) defines the configuration of the https://github.com/aursu/minio-kes[MinIO Key Encryption Service] (KES) StatefulSet deployed as part of the MinIO Tenant. KES supports Server-Side Encryption of objects using an external Key Management Service (KMS). +
 type KESConfig struct {
 	// *Optional* +
 	//
@@ -895,7 +895,7 @@ type KESConfig struct {
 	//
 	// Specify a https://kubernetes.io/docs/concepts/configuration/secret/[Kubernetes opaque secret] which contains environment variables to use for setting up the MinIO KES service. +
 	//
-	// See the https://github.com/minio/operator/blob/master/examples/kes-secret.yaml[MinIO Operator `console-secret.yaml`] for an example.
+	// See https://github.com/aursu/operator/blob/master/examples/kustomization/tenant-kes-encryption/kes-configuration-secret.yaml[examples/kustomization/tenant-kes-encryption/kes-configuration-secret.yaml] for an example.
 	Configuration *corev1.LocalObjectReference `json:"kesSecret"`
 	// *Optional* +
 	//
@@ -909,7 +909,7 @@ type KESConfig struct {
 	//
 	// * - `type` - Specify `kubernetes.io/tls` +
 	//
-	// See the https://min.io/docs/minio/kubernetes/upstream/operations/install-deploy-manage/deploy-minio-tenant.html#procedure-command-line[MinIO Operator CRD] reference for examples and more complete documentation on configuring TLS for MinIO Tenants.
+	// See https://aursu.github.io/minio/operations/network-encryption.html#minio-tls-kubernetes[Network Encryption (TLS)] for examples and more complete documentation on configuring TLS for MinIO Tenants.
 	// +optional
 	ExternalCertSecret *LocalCertificateReference `json:"externalCertSecret,omitempty"`
 	// *Optional* +
@@ -1002,6 +1002,7 @@ type KESConfig struct {
 }
 
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+// +kubebuilder:object:root=true
 
 // TenantList is a list of Tenant resources
 type TenantList struct {

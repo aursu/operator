@@ -4,9 +4,8 @@
 [id="{p}-api-reference"]
 == API Reference
 
-:minio-image: https://hub.docker.com/r/minio/minio/tags[minio/minio:RELEASE.2025-04-08T15-41-24Z]
-:kes-image: https://hub.docker.com/r/minio/kes/tags[minio/kes:2025-03-12T09-35-18Z]
-:mc-image: https://hub.docker.com/r/minio/mc/tags[minio/mc:RELEASE.2024-10-02T08-27-28Z]
+:minio-image: https://github.com/aursu/minio/pkgs/container/minio[ghcr.io/aursu/minio:RELEASE.2026-12-20T17-23-16Z.aursu.19]
+:kes-image: https://github.com/aursu/minio-kes/pkgs/container/kes[ghcr.io/aursu/kes:2025-03-12T09-35-18Z.aursu.2]
 
 
 [id="{anchor_prefix}-sts-min-io-v1beta1"]
@@ -15,7 +14,7 @@
 Package v1beta1 - The following parameters are specific to the `sts.min.io/v1beta1` MinIO Policy Binding CRD API
 PolicyBinding is an Authorization mechanism managed by the Minio Operator.
 Using Kubernetes ServiceAccount JSON Web Tokens the binding allow a ServiceAccount to assume temporary IAM credentials.
-For more complete documentation on this object, see the https://docs.min.io/minio/k8s/reference/minio-operator-reference.html#minio-operator-yaml-reference[MinIO Kubernetes Documentation].
+For more complete documentation on this object, see the https://aursu.github.io/minio/developers/sts-for-operator.html[MinIO Kubernetes Documentation].
 PolicyBinding is added as part of the MinIO Operator v5.0.0. +
 
 .Resource Types
