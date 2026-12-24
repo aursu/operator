@@ -26,8 +26,15 @@ CRD_DOCS_MINIO_IMAGE=$(shell sed -n 's/^const DefaultMinIOImage = "\(.*\)"$$/\1/
 CRD_DOCS_KES_IMAGE=$(shell sed -n 's/^const DefaultKESImage = "\(.*\)"$$/\1/p' $(CRD_DOCS_CONSTANTS))
 
 # The CRD reference generator; a new version changes docs/*_crd.adoc, which
-# CI checks against the types (.github/crd-docs-check.py, fork note 69).
+# CI checks against the types (.github/crd-check.py, fork note 69).
 CRD_REF_DOCS_VERSION=v0.3.0
+# The CRD manifest generator; a new version changes the CRDs in
+# resources/base/crds and helm/operator/templates, which CI checks against the
+# types (.github/crd-check.py, fork note 82).
+CONTROLLER_GEN_VERSION=v0.17.2
+# The CRD manifests: Kustomize copies in KUSTOMIZE_CRDS, Helm copies in
+# HELM_TEMPLATES.
+CRDS=minio.min.io_tenants sts.min.io_policybindings
 
 
 all: build
@@ -77,10 +84,17 @@ clean:
 	@rm -rf dist/
 
 regen-crd:
-	@go install sigs.k8s.io/controller-tools/cmd/controller-gen@v0.17.2
+	@go install sigs.k8s.io/controller-tools/cmd/controller-gen@$(CONTROLLER_GEN_VERSION)
 	@${GOPATH}/bin/controller-gen crd:maxDescLen=0,generateEmbeddedObjectMeta=true webhook paths="./..." output:crd:artifacts:config=$(KUSTOMIZE_CRDS)
-	@sed 's#namespace: minio-operator#namespace: {{ .Release.Namespace }}#g' resources/base/crds/minio.min.io_tenants.yaml > $(HELM_TEMPLATES)/minio.min.io_tenants.yaml
-	@sed 's#namespace: minio-operator#namespace: {{ .Release.Namespace }}#g' resources/base/crds/sts.min.io_policybindings.yaml > $(HELM_TEMPLATES)/sts.min.io_policybindings.yaml
+	@# The Helm copy installs only with operator.installCRDs and in the release
+	@# namespace.
+	@for crd in $(CRDS); do \
+		{ \
+			echo '{{ if .Values.operator.installCRDs }}'; \
+			sed 's#namespace: minio-operator#namespace: {{ .Release.Namespace }}#g' $(KUSTOMIZE_CRDS)$$crd.yaml; \
+			echo '{{ end }}'; \
+		} > $(HELM_TEMPLATES)/$$crd.yaml; \
+	done
 
 regen-crd-docs:
 	@test -n "$(CRD_DOCS_MINIO_IMAGE)" && test -n "$(CRD_DOCS_KES_IMAGE)" || { echo "no DefaultMinIOImage or DefaultKESImage in $(CRD_DOCS_CONSTANTS)" >&2; exit 1; }

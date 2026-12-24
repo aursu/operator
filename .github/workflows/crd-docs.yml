@@ -1,8 +1,9 @@
 name: CRD reference
 
-# Fails when docs/tenant_crd.adoc or docs/policybinding_crd.adoc differ from
-# what the API types generate (.github/crd-docs-check.py, fork note 69), so a
-# change to the types cannot land without its reference.
+# Fails when the CRD reference (docs/*_crd.adoc, fork note 69) or the CRD
+# manifests (resources/base/crds and their Helm copies, fork note 82) differ
+# from what the API types generate (.github/crd-check.py), so a change to the
+# types cannot land without them.
 on:
   pull_request:
     branches: [master]
@@ -10,8 +11,10 @@ on:
       - "pkg/apis/**"
       - "docs/*_crd.adoc"
       - "docs/templates/**"
+      - "resources/base/crds/**"
+      - "helm/operator/templates/*.min.io_*.yaml"
       - "Makefile"
-      - ".github/crd-docs-check.py"
+      - ".github/crd-check.py"
       - ".github/workflows/crd-docs.yml"
   push:
     branches: [master]
@@ -19,8 +22,10 @@ on:
       - "pkg/apis/**"
       - "docs/*_crd.adoc"
       - "docs/templates/**"
+      - "resources/base/crds/**"
+      - "helm/operator/templates/*.min.io_*.yaml"
       - "Makefile"
-      - ".github/crd-docs-check.py"
+      - ".github/crd-check.py"
       - ".github/workflows/crd-docs.yml"
 
 permissions:
@@ -45,4 +50,4 @@ jobs:
           go-version-file: go.mod
 
       - name: Check
-        run: python3 .github/crd-docs-check.py
+        run: python3 .github/crd-check.py
