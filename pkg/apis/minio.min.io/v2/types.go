@@ -811,7 +811,7 @@ type Pool struct {
 	TopologySpreadConstraints []corev1.TopologySpreadConstraint `json:"topologySpreadConstraints,omitempty"`
 	// *Optional* +
 	//
-	// Specify the https://kubernetes.io/docs/tasks/configure-pod-container/security-context/[Security Context] of pods in the pool. The Operator uses it as given, in place of its default (`runAsNonRoot: true`, `runAsUser`, `runAsGroup` and `fsGroup` `1000`), and sets `fsGroupChangePolicy: OnRootMismatch` when it has none. Its `runAsNonRoot`, `runAsUser` and `runAsGroup` are also the defaults of the containers' security context. +
+	// Specify the https://kubernetes.io/docs/tasks/configure-pod-container/security-context/[Security Context] of pods in the pool. The Operator uses it as given, in place of its default (`runAsNonRoot: true`, `runAsUser`, `runAsGroup` and `fsGroup` `1000`), and sets `fsGroupChangePolicy: OnRootMismatch` when it has none. Its `runAsNonRoot`, `runAsUser` and `runAsGroup` are also the defaults of the security context of the containers. +
 	//
 	// +optional
 	SecurityContext *corev1.PodSecurityContext `json:"securityContext,omitempty"`
