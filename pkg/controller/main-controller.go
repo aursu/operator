@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -1022,6 +1023,21 @@ type patchAnnotation struct {
 	Value string `json:"value"`
 }
 
+// syncRecovered runs syncer and turns a panic into an error, so the key goes
+// back to the queue with a back-off. Without it a panic in the sync of one
+// Tenant ends the Operator's process, and the Tenant that caused it does so
+// again after every restart: the Operator stops serving every Tenant
+// (fork note 77).
+func syncRecovered(syncer func(key string) (Result, error), key string) (result Result, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			klog.Errorf("panic while syncing '%s': %v\n%s", key, r, debug.Stack())
+			result, err = Result{}, fmt.Errorf("panic: %v", r)
+		}
+	}()
+	return syncer(key)
+}
+
 func processNextItem(workqueue queue.RateLimitingInterface, syncer func(key string) (Result, error)) bool {
 	obj, shutdown := workqueue.Get()
 	if shutdown {
@@ -1054,7 +1070,7 @@ func processNextItem(workqueue queue.RateLimitingInterface, syncer func(key stri
 		}
 		klog.V(2).Infof("Key from workqueue: %s", key)
 
-		result, err := syncer(key)
+		result, err := syncRecovered(syncer, key)
 		switch {
 		case err != nil:
 			workqueue.AddRateLimited(key)
