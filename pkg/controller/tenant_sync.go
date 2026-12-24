@@ -258,8 +258,8 @@ func (c *Controller) initializePools(ctx context.Context, s *tenantSync) (*Resul
 	return nil, nil
 }
 
-// waitForPools holds the sync until every pool is initialized, and while
-// MinIO restarts after an in-process restart (WaitingOnReady).
+// waitForPools holds the sync until every pool is initialized, and clears a
+// WaitingOnReady that an older Operator left.
 func (c *Controller) waitForPools(ctx context.Context, s *tenantSync) (*Result, error) {
 	tenant, key, poolsRemoved, expanding := s.tenant, s.key, s.poolsRemoved, s.expanding
 	defer func() { s.tenant = tenant }()
@@ -281,24 +281,13 @@ func (c *Controller) waitForPools(ctx context.Context, s *tenantSync) (*Result, 
 		}
 	}
 
-	// wait here if `waitOnReady` is set to a given time
+	// An Operator up to v7.1.1-aursu.17 set WaitingOnReady for its
+	// in-process restart and waited on it here. Nothing sets it or waits on
+	// it now: a value left by such an Operator is cleared (fork note 78).
 	if tenant.Status.WaitingOnReady != nil {
-		// if it's been longer than the default time 5 minutes, unset the field and continue
-		someTimeAgo := time.Now().Add(-5 * time.Minute)
-		if tenant.Status.WaitingOnReady.Time.Before(someTimeAgo) {
-			tenant.Status.WaitingOnReady = nil
-			if tenant, err = c.updatePoolStatus(ctx, tenant); err != nil {
-				klog.Infof("'%s' Can't update tenant status: %v", key, err)
-			}
-		} else {
-			// check if MinIO is already online after the previous restart
-			if tenant.MinIOHealthCheck(c.getTransport()) {
-				tenant.Status.WaitingOnReady = nil
-				if _, err = c.updatePoolStatus(ctx, tenant); err != nil {
-					klog.Infof("'%s' Can't update tenant status: %v", key, err)
-				}
-				return stopWith(Result{}, ErrMinIORestarting)
-			}
+		tenant.Status.WaitingOnReady = nil
+		if tenant, err = c.updatePoolStatus(ctx, tenant); err != nil {
+			klog.Infof("'%s' Can't update tenant status: %v", key, err)
 		}
 	}
 

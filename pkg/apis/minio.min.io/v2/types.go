@@ -592,7 +592,7 @@ type TenantStatus struct {
 	HealthMessage string `json:"healthMessage,omitempty"`
 	// *Optional* +
 	//
-	// If set, we will wait until cleared for up a given time
+	// Set by an Operator up to v7.1.1-aursu.17 while MinIO restarted. The Operator no longer sets it and clears a value it finds.
 	WaitingOnReady *metav1.Time `json:"waitingOnReady,omitempty"`
 	// *Optional* +
 	//
