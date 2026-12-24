@@ -646,6 +646,34 @@ func key2NamespaceName(key string) (namespace, name string) {
 	return key[:m], key[m+len(slashSeparator):]
 }
 
+// refusedInNamespace reports whether the Tenant named name, one of the
+// Tenants of a namespace as just listed, is refused there: it is not
+// Initialized, and another Tenant of the namespace was created before it
+// (the name breaking a tie). The listed state is used, not the synced copy:
+// the steps of the sync before the check may already have written it.
+func refusedInNamespace(name string, tenants []miniov2.Tenant) bool {
+	var self *miniov2.Tenant
+	for i := range tenants {
+		if tenants[i].Name == name {
+			self = &tenants[i]
+		}
+	}
+	if self == nil || self.Status.CurrentState == StatusInitialized {
+		return false
+	}
+	for i := range tenants {
+		other := &tenants[i]
+		if other.Name == name {
+			continue
+		}
+		if other.CreationTimestamp.Before(&self.CreationTimestamp) ||
+			(other.CreationTimestamp.Equal(&self.CreationTimestamp) && other.Name < name) {
+			return true
+		}
+	}
+	return false
+}
+
 // syncHandler compares the actual state with the desired, and attempts to
 // converge the two. It then updates the Status block of the Tenant resource
 // with the current status of the resource.
@@ -843,17 +871,16 @@ func (c *Controller) syncHandler(key string) (Result, error) {
 		return WrapResult(Result{}, err)
 	}
 
-	// Only 1 minio tenant per namespace allowed.
-	if len(li.Items) > 1 {
-		for _, t := range li.Items {
-			if t.Status.CurrentState != StatusInitialized {
-				if _, err = c.updateTenantStatus(ctx, &t, StatusFailedAlreadyExists, 0); err != nil {
-					return WrapResult(Result{}, err)
-				}
-				// return nil so we don't re-queue this work item
-				return WrapResult(Result{}, err)
-			}
+	// Only 1 minio tenant per namespace allowed. The Tenant created first
+	// keeps the namespace in whatever state it is; a later one that is not
+	// Initialized is refused in its own status. The sync of one Tenant
+	// neither stops for another nor writes another's status (fork note 79).
+	if refusedInNamespace(tenant.Name, li.Items) {
+		if _, err = c.updateTenantStatus(ctx, tenant, StatusFailedAlreadyExists, 0); err != nil {
+			return WrapResult(Result{}, err)
 		}
+		// return nil so we don't re-queue this work item
+		return WrapResult(Result{}, nil)
 	}
 	// Create Tenant Services Accoutns for Tenant
 	err = c.checkAndCreateServiceAccount(ctx, tenant)
