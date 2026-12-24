@@ -48,7 +48,9 @@ the default restarts the same pods, with the checks.
 - **Its StatefulSets.** An older Operator left them on `RollingUpdate` without
   a restart target. The Operator takes them over as it takes over an upstream
   tenant: it writes `OnDelete` and the target. The pods already run the
-  Tenant's template, so it restarts nothing.
+  Tenant's template, so it restarts nothing. (Corrected in note 81: after an
+  Operator upgrade the template differs in the sidecar image, so the sidecar
+  is patched into each pod in place; MinIO still restarts nothing.)
 - The comment in `pool-recreate.go` names the KES StatefulSet: since the pools
   lost the mode, it is the only path where the template is written before the
   policy is checked. `recreateStatefulSetForPolicy`'s `specSettled` argument

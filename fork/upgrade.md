@@ -742,6 +742,30 @@ the default MinIO and KES images do not change.
     | "\(.metadata.namespace)/\(.metadata.name)"'
   ```
 
+  What happens to such a Tenant, step by step ([note 81](notes/81-upgrade-from-statefulset-mode.md)):
+  - a rolling update the older Operator started is finished first, by the
+    StatefulSet controller, while the StatefulSets are still on `RollingUpdate`;
+    the new Operator waits for it and for the Tenant's health to be green. On a
+    test cluster (kind, 8 servers, a roll caught on 2 of them) that took 67 s;
+  - the Operator then writes each pool StatefulSet once: the new template and
+    `OnDelete` together;
+  - the sidecar of the new release is patched into the pods one at a time (the
+    `sidecar` container restarts, MinIO keeps running), as for every Tenant on an
+    Operator upgrade. No pod is deleted and no MinIO server restarts.
+
+  A decommission the older Operator started and did not finish can leave a pool's
+  StatefulSet that is neither in `spec.pools` nor in `status.pools`: the older
+  Operator removed the pool from the status before it deleted the StatefulSet.
+  No release picks such a StatefulSet up. Before the upgrade, compare the two
+  lists for each of these Tenants; a StatefulSet without a pool is one the older
+  Operator meant to delete, and it can be deleted by hand (its volume claims
+  stay):
+
+  ```sh
+  kubectl -n <namespace> get statefulsets -l v1.min.io/tenant=<tenant> -o name
+  kubectl -n <namespace> get tenant <tenant> -o jsonpath='{range .spec.pools[*]}{.name}{"\n"}{end}'
+  ```
+
 From `.16` or earlier straight to `.18`: what the steps above say up to `.17`.
 
 From `.18` to `.19` ([notes 74](notes/74-chart-and-comment-cleanup.md),
