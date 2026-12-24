@@ -18,15 +18,16 @@ HELM_TEMPLATES=$(HELM_HOME)/templates
 KUSTOMIZE_HOME=resources
 KUSTOMIZE_CRDS=$(KUSTOMIZE_HOME)/base/crds/
 
-# The CRD reference generator; a new version changes docs/*_crd.adoc, which
-# CI checks against the types (.github/crd-docs-check.py, fork note 69).
-CRD_REF_DOCS_VERSION=v0.3.0
 # The default images the CRD reference names ({minio-image}, {kes-image}) are
 # the Operator's: make regen-crd-docs writes them over the placeholders
 # DefaultMinIOImage and DefaultKESImage of docs/templates/asciidoctor/gv_list.tpl.
 CRD_DOCS_CONSTANTS=pkg/apis/minio.min.io/v2/constants.go
 CRD_DOCS_MINIO_IMAGE=$(shell sed -n 's/^const DefaultMinIOImage = "\(.*\)"$$/\1/p' $(CRD_DOCS_CONSTANTS))
 CRD_DOCS_KES_IMAGE=$(shell sed -n 's/^const DefaultKESImage = "\(.*\)"$$/\1/p' $(CRD_DOCS_CONSTANTS))
+
+# The CRD reference generator; a new version changes docs/*_crd.adoc, which
+# CI checks against the types (.github/crd-docs-check.py, fork note 69).
+CRD_REF_DOCS_VERSION=v0.3.0
 
 
 all: build
