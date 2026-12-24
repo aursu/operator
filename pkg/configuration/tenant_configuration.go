@@ -287,7 +287,7 @@ func buildTenantEnvs(tenant *miniov2.Tenant, cfgEnvExisting map[string]corev1.En
 	}
 
 	// attach tenant args
-	args := strings.Join(statefulsets.GetContainerArgs(tenant, ""), " ")
+	args := strings.Join(statefulsets.GetContainerArgs(tenant), " ")
 	envVarsMap["MINIO_ARGS"] = corev1.EnvVar{
 		Name:  "MINIO_ARGS",
 		Value: args,

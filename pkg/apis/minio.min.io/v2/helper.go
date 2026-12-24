@@ -16,7 +16,6 @@ package v2
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"crypto/x509"
 	"errors"
@@ -31,7 +30,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"text/template"
 	"time"
 
 	"github.com/minio/operator/pkg/certs"
@@ -68,14 +66,6 @@ func envGet(key, defaultValue string) string {
 		return v
 	}
 	return defaultValue
-}
-
-type hostsTemplateValues struct {
-	StatefulSet string
-	CIService   string
-	HLService   string
-	Ellipsis    string
-	Domain      string
 }
 
 var (
@@ -312,13 +302,8 @@ func (t *Tenant) EnsureDefaults() *Tenant {
 }
 
 // MinIOEndpoints similar to MinIOHosts but as URLs
-func (t *Tenant) MinIOEndpoints(hostsTemplate string) (endpoints []string) {
-	hosts := t.MinIOHosts()
-	if hostsTemplate != "" {
-		hosts = t.TemplatedMinIOHosts(hostsTemplate)
-	}
-
-	for _, host := range hosts {
+func (t *Tenant) MinIOEndpoints() (endpoints []string) {
+	for _, host := range t.MinIOHosts() {
 		if t.TLS() {
 			endpoints = append(endpoints, "https://"+host)
 		} else {
@@ -372,35 +357,6 @@ func (t *Tenant) MinIOHosts() (hosts []string) {
 		} else {
 			hosts = append(hosts, fmt.Sprintf("%s-%s.%s.%s.svc.%s", ssName, genEllipsis(0, int(pool.Servers)-1), t.MinIOHLServiceName(), t.Namespace, GetClusterDomain()))
 		}
-	}
-	return hosts
-}
-
-// TemplatedMinIOHosts returns the domain names in ellipses format created for current Tenant without the service part
-func (t *Tenant) TemplatedMinIOHosts(hostsTemplate string) (hosts []string) {
-	tmpl, err := template.New("hosts").Parse(hostsTemplate)
-	if err != nil {
-		msg := "Invalid go template for hosts"
-		klog.V(2).Info(msg)
-		return hosts
-	}
-	var maxIndex, index int32
-	// Create the ellipses style URL
-	for _, pool := range t.Spec.Pools {
-		maxIndex = maxIndex + pool.Servers
-		data := hostsTemplateValues{
-			StatefulSet: t.MinIOStatefulSetNameForPool(&pool),
-			CIService:   t.MinIOCIServiceName(),
-			HLService:   t.MinIOHLServiceName(),
-			Ellipsis:    genEllipsis(int(index), int(maxIndex)-1),
-			Domain:      GetClusterDomain(),
-		}
-		output := new(bytes.Buffer)
-		if err = tmpl.Execute(output, data); err != nil {
-			continue
-		}
-		hosts = append(hosts, output.String())
-		index = maxIndex
 	}
 	return hosts
 }

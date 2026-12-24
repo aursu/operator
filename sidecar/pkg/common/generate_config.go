@@ -49,6 +49,6 @@ func GetTenantArgs(tenant *miniov2.Tenant) (string, error) {
 		log.Println(err)
 		return "", err
 	}
-	args := strings.Join(statefulsets.GetContainerArgs(tenant, ""), " ")
+	args := strings.Join(statefulsets.GetContainerArgs(tenant), " ")
 	return args, nil
 }

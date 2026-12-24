@@ -242,7 +242,6 @@ Use of MinIO Operator is governed by the GNU AGPLv3 or later, found in the [LICE
 [Github Resources](https://github.com/aursu/operator/blob/master/docs/)
 
 - [Examples for MinIO Tenant Settings](https://github.com/aursu/operator/blob/master/docs/examples.md)
-- [Custom Hostname Discovery](https://github.com/aursu/operator/blob/master/docs/custom-name-templates.md)
 - [PodSecurityPolicy (upstream history; removed in Kubernetes 1.25)](https://github.com/aursu/operator/blob/master/docs/pod-security-policy.md)
 - [Deploy MinIO Tenant with KES](https://github.com/aursu/operator/blob/master/docs/kes.md)
 - [Tenant API Documentation](docs/tenant_crd.adoc)

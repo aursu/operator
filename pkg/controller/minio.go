@@ -179,7 +179,7 @@ func (c *Controller) certNeedsRenewal(tlsSecret *corev1.Secret) (bool, error) {
 	return false, nil
 }
 
-func generateMinIOCryptoData(tenant *miniov2.Tenant, hostsTemplate string) ([]byte, []byte, error) {
+func generateMinIOCryptoData(tenant *miniov2.Tenant) ([]byte, []byte, error) {
 	var dnsNames []string
 	var csrExtensions []pkix.Extension
 
@@ -199,9 +199,6 @@ func generateMinIOCryptoData(tenant *miniov2.Tenant, hostsTemplate string) ([]by
 	klog.V(0).Infof("Generating CSR with CN=%s", tenant.Spec.CertConfig.CommonName)
 
 	hosts := tenant.AllMinIOHosts()
-	if hostsTemplate != "" {
-		hosts = tenant.TemplatedMinIOHosts(hostsTemplate)
-	}
 
 	if isEqual(tenant.Spec.CertConfig.DNSNames, hosts) {
 		dnsNames = tenant.Spec.CertConfig.DNSNames
@@ -240,7 +237,7 @@ func generateMinIOCryptoData(tenant *miniov2.Tenant, hostsTemplate string) ([]by
 // finally creating a secret that MinIO statefulset will use to mount private key and certificate for TLS
 // This Method Blocks till the CSR Request is approved via kubectl approve
 func (c *Controller) createMinIOCSR(ctx context.Context, tenant *miniov2.Tenant) error {
-	privKeysBytes, csrBytes, err := generateMinIOCryptoData(tenant, c.hostsTemplate)
+	privKeysBytes, csrBytes, err := generateMinIOCryptoData(tenant)
 	if err != nil {
 		klog.Errorf("Private Key and CSR generation failed with error: %v", err)
 		return err

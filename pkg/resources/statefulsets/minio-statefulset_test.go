@@ -29,8 +29,7 @@ import (
 
 func TestGetContainerArgs(t *testing.T) {
 	type args struct {
-		t             *miniov2.Tenant
-		hostsTemplate string
+		t *miniov2.Tenant
 	}
 	tests := []struct {
 		name string
@@ -40,8 +39,7 @@ func TestGetContainerArgs(t *testing.T) {
 		{
 			name: "Empty Tenant",
 			args: args{
-				t:             &miniov2.Tenant{},
-				hostsTemplate: "",
+				t: &miniov2.Tenant{},
 			},
 			want: nil,
 		},
@@ -62,7 +60,6 @@ func TestGetContainerArgs(t *testing.T) {
 						},
 					},
 				},
-				hostsTemplate: "",
 			},
 			want: []string{
 				"https://minio-ss-0-{0...3}.minio-hl..svc.cluster.local/export{0...3}",
@@ -86,7 +83,6 @@ func TestGetContainerArgs(t *testing.T) {
 						},
 					},
 				},
-				hostsTemplate: "",
 			},
 			want: []string{
 				"https://minio-pool-0-{0...3}.minio-hl..svc.cluster.local/export{0...3}",
@@ -98,7 +94,7 @@ func TestGetContainerArgs(t *testing.T) {
 			// ensure defaults
 			tt.args.t.EnsureDefaults()
 
-			if got := GetContainerArgs(tt.args.t, tt.args.hostsTemplate); !reflect.DeepEqual(got, tt.want) {
+			if got := GetContainerArgs(tt.args.t); !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("GetContainerArgs() = %v, want %v", got, tt.want)
 			}
 		})

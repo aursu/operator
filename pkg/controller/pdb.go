@@ -342,7 +342,7 @@ func (c *Controller) syncPoolDisruptionBudgets(ctx context.Context, tenant *mini
 	if err != nil {
 		return err
 	}
-	if msg := layoutMismatch(tenant, layouts, c.hostsTemplate == ""); msg != "" {
+	if msg := layoutMismatch(tenant, layouts); msg != "" {
 		logPDBOnChange(tenant, pdbLogLayout, msg+": budgets unchanged")
 		return nil
 	}
@@ -400,11 +400,10 @@ func (c *Controller) syncPoolDisruptionBudgets(ctx context.Context, tenant *mini
 }
 
 // layoutMismatch says why the reported layout is not the spec's pools, or "":
-// the number of pools or of a pool's servers, or (byName: the Operator names the
-// servers after their pods, no hosts template) a pool whose servers are not the
-// pods of its StatefulSet - a pool replaced by another while the servers still
-// run the old arguments.
-func layoutMismatch(tenant *miniov2.Tenant, layouts []poolLayout, byName bool) string {
+// the number of pools or of a pool's servers, or a pool whose servers are not
+// the pods of its StatefulSet - a pool replaced by another while the servers
+// still run the old arguments.
+func layoutMismatch(tenant *miniov2.Tenant, layouts []poolLayout) string {
 	if len(layouts) != len(tenant.Spec.Pools) {
 		return fmt.Sprintf("%d pools in the spec, %d in the storage info", len(tenant.Spec.Pools), len(layouts))
 	}
@@ -416,9 +415,6 @@ func layoutMismatch(tenant *miniov2.Tenant, layouts []poolLayout, byName bool) s
 		}
 		if len(layouts[i].Servers) != int(pool.Servers) {
 			return fmt.Sprintf("pool %s: %d servers in the spec, %d in the storage info", pool.Name, pool.Servers, len(layouts[i].Servers))
-		}
-		if !byName {
-			continue
 		}
 		for _, server := range layouts[i].Servers {
 			if !isPodOf(server, tenant.PoolStatefulsetName(pool)) && !isPodOf(server, tenant.LegacyStatefulsetName(pool)) {
