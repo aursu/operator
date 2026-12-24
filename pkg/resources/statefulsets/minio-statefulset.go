@@ -204,13 +204,13 @@ func poolMinioServerContainer(t *miniov2.Tenant, skipEnvVars map[string][]byte, 
 }
 
 // GetContainerArgs returns the arguments that the MinIO container receives
-func GetContainerArgs(t *miniov2.Tenant, hostsTemplate string) []string {
+func GetContainerArgs(t *miniov2.Tenant) []string {
 	var args []string
 	if len(t.Spec.Pools) == 1 && t.Spec.Pools[0].Servers == 1 {
 		// to run in standalone mode we must pass the path
 		args = append(args, t.VolumePathForPool(&t.Spec.Pools[0]))
 	} else {
-		for index, endpoint := range t.MinIOEndpoints(hostsTemplate) {
+		for index, endpoint := range t.MinIOEndpoints() {
 			args = append(args, fmt.Sprintf("%s%s", endpoint, t.VolumePathForPool(&t.Spec.Pools[index])))
 		}
 	}
@@ -309,7 +309,6 @@ type NewPoolArgs struct {
 	Pool                *miniov2.Pool
 	PoolStatus          *miniov2.PoolStatus
 	ServiceName         string
-	HostsTemplate       string
 	OperatorVersion     string
 }
 

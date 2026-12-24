@@ -195,30 +195,26 @@ func TestLayoutMismatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if msg := layoutMismatch(pdbTestTenant(nil, 7, 7), layouts, true); msg != "" {
+	if msg := layoutMismatch(pdbTestTenant(nil, 7, 7), layouts); msg != "" {
 		t.Errorf("matching layout: %s", msg)
 	}
-	if msg := layoutMismatch(pdbTestTenant(nil, 7), layouts, true); msg == "" {
+	if msg := layoutMismatch(pdbTestTenant(nil, 7), layouts); msg == "" {
 		t.Error("one pool in the spec, two reported: want a mismatch")
 	}
-	if msg := layoutMismatch(pdbTestTenant(nil, 7, 8), layouts, true); msg == "" {
+	if msg := layoutMismatch(pdbTestTenant(nil, 7, 8), layouts); msg == "" {
 		t.Error("8 servers in the spec, 7 reported: want a mismatch")
 	}
 	// pool-1 replaced by pool-2 in the spec while the servers run the old arguments
 	swapped := pdbTestTenant(nil, 7, 7)
 	swapped.Spec.Pools[1].Name = "pool-2"
-	if msg := layoutMismatch(swapped, layouts, true); msg == "" {
+	if msg := layoutMismatch(swapped, layouts); msg == "" {
 		t.Error("the second pool's servers are pool-1's, the spec names pool-2: want a mismatch")
 	}
 	// pool-1 replaced by pool-1-b: its servers t-pool-1-<n> are not pods of t-pool-1-b
 	longer := pdbTestTenant(nil, 7, 7)
 	longer.Spec.Pools[0].Name = "pool"
-	if msg := layoutMismatch(longer, layouts, true); msg == "" {
+	if msg := layoutMismatch(longer, layouts); msg == "" {
 		t.Error("servers t-pool-0-<n> taken for pods of t-pool: want a mismatch")
-	}
-	// a hosts template: server names are not pod names, only the counts are checked
-	if msg := layoutMismatch(swapped, layouts, false); msg != "" {
-		t.Errorf("hosts template: %s", msg)
 	}
 }
 

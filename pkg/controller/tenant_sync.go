@@ -154,7 +154,6 @@ func (c *Controller) ensurePools(ctx context.Context, s *tenantSync) (*Result, e
 				Pool:                &pool,
 				PoolStatus:          poolStatusOf(tenant, ssName),
 				ServiceName:         tenant.MinIOHLServiceName(),
-				HostsTemplate:       c.hostsTemplate,
 				OperatorVersion:     c.operatorVersion,
 			})
 			recreatedWith := ""
@@ -348,7 +347,6 @@ func (c *Controller) updatePools(ctx context.Context, s *tenantSync) (*Result, e
 			Pool:                &pool,
 			PoolStatus:          poolStatusOf(tenant, ssName),
 			ServiceName:         tenant.MinIOHLServiceName(),
-			HostsTemplate:       c.hostsTemplate,
 			OperatorVersion:     c.operatorVersion,
 		})
 		// The template is written by syncRestarts, after validation, not here.

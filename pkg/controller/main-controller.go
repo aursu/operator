@@ -169,9 +169,6 @@ type Controller struct {
 	// that v1.min.io/restarts: statefulset has no effect (fork note 73).
 	restartsAnnotationWarned sync.Map
 
-	// Use a go template to render the hosts string
-	hostsTemplate string
-
 	// currently running operator version
 	operatorVersion string
 
@@ -241,7 +238,6 @@ func NewController(
 	k8sClient client.Client,
 	minioClientSet clientset.Interface,
 	promClient promclientset.Interface,
-	hostsTemplate,
 	operatorVersion string,
 	kubeInformerFactory kubeinformers.SharedInformerFactory,
 	tenantInformer informers.TenantInformer,
@@ -299,7 +295,6 @@ func NewController(
 		workqueue:                 queue.NewRateLimitingQueueWithConfig(MinIOControllerRateLimiter(), queue.RateLimitingQueueConfig{Name: "Tenants"}),
 		healthCheckQueue:          queue.NewRateLimitingQueueWithConfig(MinIOControllerRateLimiter(), queue.RateLimitingQueueConfig{Name: "TenantsHealth"}),
 		recorder:                  recorder,
-		hostsTemplate:             hostsTemplate,
 		operatorVersion:           operatorVersion,
 		policyBindingListerSynced: policyBindingInformer.Informer().HasSynced,
 		tenantLister:              tenantInformer.Lister(),

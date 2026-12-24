@@ -61,10 +61,9 @@ const (
 )
 
 var (
-	masterURL     string
-	kubeconfig    string
-	hostsTemplate string
-	checkVersion  bool
+	masterURL    string
+	kubeconfig   string
+	checkVersion bool
 
 	onlyOneSignalHandler = make(chan struct{})
 	shutdownSignals      = []os.Signal{os.Interrupt, syscall.SIGTERM}
@@ -75,7 +74,6 @@ func init() {
 	klog.LogToStderr(true)
 	flag.StringVar(&kubeconfig, "kubeconfig", "", "path to a kubeconfig. Only required if out-of-cluster")
 	flag.StringVar(&masterURL, "master", "", "the address of the Kubernetes API server. Overrides any value in kubeconfig. Only required if out-of-cluster")
-	flag.StringVar(&hostsTemplate, "hosts-template", "", "the go template to use for hostname formatting of name fields (StatefulSet, CIService, HLService, Ellipsis, Domain)")
 	flag.BoolVar(&checkVersion, "version", false, "print version")
 }
 
@@ -193,7 +191,6 @@ func StartOperator(kubeconfig string) {
 		k8sClient,
 		controllerClient,
 		promClient,
-		hostsTemplate,
 		pkg.Version,
 		kubeInformerFactory,
 		minioInformerFactory.Minio().V2().Tenants(),

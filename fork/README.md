@@ -137,3 +137,5 @@ A release `v7.1.1-aursu.<N>` is a pull request, then a tag; the tag starts
 | 83 | [Kind suite on mc aursu.11](notes/83-test-mc-aursu11.md) |
 | 84 | [CRD reference: the fork's links and default images at the source](notes/84-crd-reference-fork-links.md) |
 | 85 | [default MinIO image aursu.20](notes/85-default-minio-aursu20.md) |
+| 86 | [`--hosts-template` removed](notes/86-remove-hosts-template.md) |
+| 87 | [the sidecar exits 0 on SIGTERM](notes/87-sidecar-sigterm-exit.md) |

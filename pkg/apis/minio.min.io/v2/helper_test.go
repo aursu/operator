@@ -71,53 +71,6 @@ func TestEnsureDefaults(t *testing.T) {
 	})
 }
 
-func TestTemplateVariables(t *testing.T) {
-	servers := 2
-	mt := Tenant{
-		ObjectMeta: metav1.ObjectMeta{Name: "test"},
-		Spec: TenantSpec{
-			Pools: []Pool{
-				{
-					Name:                "single",
-					Servers:             int32(servers),
-					VolumesPerServer:    4,
-					VolumeClaimTemplate: nil,
-					Resources:           corev1.ResourceRequirements{},
-					NodeSelector:        nil,
-					Affinity:            nil,
-					Tolerations:         nil,
-				},
-			},
-		},
-	}
-	mt.EnsureDefaults()
-
-	t.Run("StatefulSet", func(t *testing.T) {
-		hosts := mt.TemplatedMinIOHosts("{{.StatefulSet}}")
-		assert.Contains(t, hosts, mt.MinIOStatefulSetNameForPool(&mt.Spec.Pools[0]))
-	})
-
-	t.Run("CIService", func(t *testing.T) {
-		hosts := mt.TemplatedMinIOHosts("{{.CIService}}")
-		assert.Contains(t, hosts, mt.MinIOCIServiceName())
-	})
-
-	t.Run("HLService", func(t *testing.T) {
-		hosts := mt.TemplatedMinIOHosts("{{.HLService}}")
-		assert.Contains(t, hosts, mt.MinIOHLServiceName())
-	})
-
-	t.Run("Ellipsis", func(t *testing.T) {
-		hosts := mt.TemplatedMinIOHosts("{{.Ellipsis}}")
-		assert.Contains(t, hosts, genEllipsis(0, servers-1))
-	})
-
-	t.Run("Domain", func(t *testing.T) {
-		hosts := mt.TemplatedMinIOHosts("{{.Domain}}")
-		assert.Contains(t, hosts, GetClusterDomain())
-	})
-}
-
 func TestTenant_KESServiceEndpoint(t1 *testing.T) {
 	type fields struct {
 		TypeMeta   metav1.TypeMeta
