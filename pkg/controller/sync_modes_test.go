@@ -633,6 +633,11 @@ func TestSyncModes(t *testing.T) {
 		{"statefulset annotation from an older Operator", false, func(t *miniov2.Tenant) {
 			t.Annotations = map[string]string{miniov2.RestartsAnnotation: miniov2.RestartsStatefulSet}
 		}, check{}},
+		// fork note 81: the same tenant as the older Operator really leaves
+		// it, with the older Operator's sidecar in its pods
+		{"statefulset annotation from an older Operator with its sidecar", false, func(t *miniov2.Tenant) {
+			t.Annotations = map[string]string{miniov2.RestartsAnnotation: miniov2.RestartsStatefulSet}
+		}, check{}},
 	}
 	// what the cluster looks like with the Tenant's change: an older Operator
 	// left the pool StatefulSets of a tenant with the annotation on
@@ -655,6 +660,10 @@ func TestSyncModes(t *testing.T) {
 			}
 			b.catchUp()
 		},
+		"statefulset annotation from an older Operator with its sidecar": func(b *modeBench) {
+			b.t.Helper()
+			b.olderOperatorLeft("sidecar:v0")
+		},
 	}
 	const mode = "operator"
 	{
@@ -672,7 +681,11 @@ func TestSyncModes(t *testing.T) {
 						older(b)
 					}
 					fmt.Fprintf(&trace, "# the Tenant changed\n")
+					changed := trace.Len()
 					b.syncs(&trace, 6)
+					if sc.name == "statefulset annotation from an older Operator with its sidecar" {
+						olderOperatorChecks(t, trace.String()[changed:])
+					}
 				}
 				golden := filepath.Join("testdata", "sync-modes", name+".golden")
 				if *updateSyncGolden {
@@ -712,4 +725,73 @@ func lineDiff(want, got string) string {
 		}
 	}
 	return "(same lines)"
+}
+
+// olderOperatorLeft makes the cluster what an Operator up to
+// v7.1.1-aursu.17 leaves for a tenant in its StatefulSet restart mode: the
+// pool StatefulSets on RollingUpdate without a restart target, their template
+// with that Operator's sidecar image, every pod running that template, and no
+// restart in the tenant's status (fork note 81).
+func (b *modeBench) olderOperatorLeft(sidecarImage string) {
+	b.t.Helper()
+	ctx := context.Background()
+	list, err := b.kube.AppsV1().StatefulSets("ns").List(ctx, metav1.ListOptions{})
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	for i := range list.Items {
+		ss := &list.Items[i]
+		ss.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.RollingUpdateStatefulSetStrategyType}
+		delete(ss.Annotations, miniov2.RestartTargetAnnotation)
+		for j := range ss.Spec.Template.Spec.Containers {
+			if ss.Spec.Template.Spec.Containers[j].Name == "sidecar" {
+				ss.Spec.Template.Spec.Containers[j].Image = sidecarImage
+			}
+		}
+		for j := range ss.Spec.Template.Spec.InitContainers {
+			if ss.Spec.Template.Spec.InitContainers[j].Name == "validate-arguments" {
+				ss.Spec.Template.Spec.InitContainers[j].Image = sidecarImage
+			}
+		}
+		if _, err := b.kube.AppsV1().StatefulSets("ns").Update(ctx, ss, metav1.UpdateOptions{}); err != nil {
+			b.t.Fatal(err)
+		}
+		// the older Operator's StatefulSet controller rolled every pod to
+		// that template
+		pods, err := b.kube.CoreV1().Pods("ns").List(ctx, metav1.ListOptions{LabelSelector: metav1.FormatLabelSelector(ss.Spec.Selector)})
+		if err != nil {
+			b.t.Fatal(err)
+		}
+		for _, pod := range pods.Items {
+			if err := b.kube.CoreV1().Pods("ns").Delete(ctx, pod.Name, metav1.DeleteOptions{}); err != nil {
+				b.t.Fatal(err)
+			}
+		}
+	}
+	tenant := b.tenant()
+	tenant.Status.Restart = nil
+	if _, err := b.minio.MinioV2().Tenants("ns").UpdateStatus(ctx, tenant, metav1.UpdateOptions{}); err != nil {
+		b.t.Fatal(err)
+	}
+	b.catchUp()
+}
+
+// olderOperatorChecks states what the golden trace of a tenant an older
+// Operator left must show, so that a rewritten golden cannot drop it: one
+// write of the pool's StatefulSet (template and OnDelete together), no server
+// pod deleted, the new sidecar patched into each of the four pods.
+func olderOperatorChecks(t *testing.T, trace string) {
+	t.Helper()
+	if n := strings.Count(trace, "kube  update statefulsets t1-pool-0\n"); n != 1 {
+		t.Errorf("the StatefulSet was written %d times, want 1", n)
+	}
+	if strings.Contains(trace, "kube  delete pods t1-pool-0-") {
+		t.Errorf("a server pod was deleted")
+	}
+	if n := strings.Count(trace, "event Normal RestartSidecarPatched"); n != 4 {
+		t.Errorf("%d sidecars patched, want 4", n)
+	}
+	if !strings.Contains(trace, "statefulset t1-pool-0 generation 3 replicas 4 OnDelete") {
+		t.Errorf("the StatefulSet is not on OnDelete at the end")
+	}
 }
