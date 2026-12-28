@@ -1,7 +1,7 @@
 # Upgrading a cluster from the upstream Operator
 
 How to replace a running upstream MinIO Operator (`v6.0.x`, `v7.0.x`, `v7.1.x`)
-with this fork's `v7.1.1-aursu.21` on a cluster that already has tenants, and how to
+with this fork's `v7.1.1-aursu.22` on a cluster that already has tenants, and how to
 move the tenants to the fork's MinIO image in the same step. Upgrading from an
 earlier release of this fork is at the end. A new installation, the Argo CD
 Application, and how a tenant behaves when its servers restart are in
@@ -81,8 +81,12 @@ CRD lists the Pod fields of `k8s.io/api` v0.35.
 `v7.1.1-aursu.21` is the code of `.20` with two changes: the sidecar exits 0 on
 SIGTERM, so a deleted MinIO pod no longer ends in phase `Failed`, and the
 `--hosts-template` flag, which no release could run with, is removed. Its default
-MinIO and KES images are those of `.20`. Upgrading from `.7` … `.20` is at the
-end.
+MinIO and KES images are those of `.20`.
+`v7.1.1-aursu.22` is the code of `.21` with a new default MinIO image,
+`RELEASE.2026-12-27T10-15-53Z.aursu.21`, a data and availability release (FTP and
+SFTP uploads never replicated, buckets disappeared after a pool expansion, a tier
+on the deployment itself stopped every upload, one full drive refused writes):
+read "MinIO aursu.21" at the end. Upgrading from `.7` … `.21` is at the end.
 
 ## What changes for a tenant
 
@@ -319,7 +323,7 @@ For each tenant, in Git with Argo CD:
   install has [note 20](notes/20-pool-statefulset-recreate.md) (1.3): the Operator
   re-creates the StatefulSets with the new policy and keeps the pods (2.5);
 - set `spec.image` to the fork's MinIO, e.g.
-  `ghcr.io/aursu/minio:RELEASE.2026-12-24T09-32-06Z.aursu.20`, and `spec.kes.image`
+  `ghcr.io/aursu/minio:RELEASE.2026-12-27T10-15-53Z.aursu.21`, and `spec.kes.image`
   to `ghcr.io/aursu/kes:2025-03-12T09-35-18Z.aursu.2` if the tenant has KES.
 
 The running servers do not see any of it: they keep the environment and the
@@ -862,6 +866,21 @@ MinIO and KES images do not change.
 - the Operator's `--hosts-template` flag is removed. No release could run with
   it: the Operator exited 1 with `flag provided but not defined`. A deployment
   that passes it cannot have been running ([note 86](notes/86-remove-hosts-template.md)).
+
+From `.21` to `.22` ([note 88](notes/88-default-minio-aursu21.md)): the ClusterRole,
+the CRDs and the default KES image do not change.
+
+- the sidecar image moves to the `.22` tag, patched into the running pods one pod
+  at a time: no MinIO server restarts;
+- a tenant without `spec.image` moves to `.22`'s default MinIO image, aursu.21:
+  pulled first, checked, then patched into every pod at once, only the `minio`
+  containers restarting. Set `spec.image` first if it should not, and read "MinIO
+  aursu.21" below first: `api odirect=off` now turns O_DIRECT off, a force or
+  bucket delete without write quorum answers 503, and Console sessions signed in
+  before the upgrade end when their credentials expire.
+
+From `.20` or earlier straight to `.22`: what the steps above say up to `.21`,
+with aursu.21 as the default MinIO image where they say aursu.20 or earlier.
 
 From `.19` or earlier straight to `.21`: what the steps above say up to `.20`.
 
