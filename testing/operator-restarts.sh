@@ -46,8 +46,8 @@ tenant_selector="v1.min.io/tenant=${tenant}"
 # The test image by digest: another reference for the same binary, so that
 # an image change restarts servers that agree with each other. Update it with
 # TEST_MINIO_TAG.
-same_image_tag="RELEASE.2026-12-24T09-32-06Z.aursu.20"
-same_image="${TEST_MINIO_REPOSITORY}@sha256:bc63fc690e550963f4665ed01e9095776e5ded9792a63006f241a6bce1235b52"
+same_image_tag="RELEASE.2026-12-27T10-15-53Z.aursu.21"
+same_image="${TEST_MINIO_REPOSITORY}@sha256:284c68c9b7e4dc66165b3a805c2986e1b2744913be2f2965079bef51ccd7106d"
 
 # name and uid, one line per pod
 function pods_uids() {

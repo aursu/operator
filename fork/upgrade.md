@@ -1286,3 +1286,66 @@ What concerns the tenant, its clients and this Operator:
   aursu.19 to aursu.20. Nothing to change in the Tenant.
 - **The bundled `mc`** moves from aursu.9 to aursu.11: `--expiry-duration` takes
   days, and `mc idp ldap accesskey sts-revoke` takes a login name.
+
+## MinIO aursu.21
+
+`.22`'s default MinIO image, `RELEASE.2026-12-27T10-15-53Z.aursu.21`, is aursu.20
+with data, availability and security fixes. Uploads through FTP and SFTP to a
+replicated bucket never reached the target. A node that got a new pool with more
+drives than its older pools together lost every bucket made before the expansion.
+A tier on the deployment itself stopped every upload until a restart. One full
+drive refused every write to its set. A force delete without write quorum
+answered success. Anonymous requests naming buckets that do not exist could fill a
+node's memory ([release
+notes](https://github.com/aursu/minio/blob/master/fork/releases/aursu.21.md)).
+Every tenant should run it. A tenant that moves to it from aursu.19 or earlier
+needs what "MinIO aursu.20" and the sections above it say.
+
+What concerns the tenant, its clients and this Operator:
+
+- **O_DIRECT.** `api odirect=off`, or `MINIO_API_ODIRECT=off` (also `false`,
+  `0`, `disabled`) in `spec.env` or the configuration Secret, now turns O_DIRECT
+  off; before, the setting was ignored. Check that this is what the tenant wants.
+  Any other value keeps O_DIRECT on.
+- **Answers that change.**
+  - A force delete (`mc rm --force`) without write quorum in a set answers 503
+    `SlowDownWrite` instead of 204. The sets that had quorum have deleted their
+    part: repeat the delete when the drives are back.
+  - A bucket delete on a node whose drives of one pool miss that pool's write
+    quorum answers 503 `SlowDownWrite`; before, it answered 204 and left the
+    bucket on the drives that could not write.
+  - A DeleteObjects whose authentication fails, or an anonymous one on a bucket
+    that allows no anonymous delete, gets one 403 before its body is read,
+    instead of a 200 that lists every entry as `AccessDenied`.
+  - A MinIO or S3 tier that is the tenant itself is refused with 400
+    `XMinioAdminTierBackendIsSelf`. Adding a MinIO or S3 tier writes and removes
+    one more probe object.
+- **Full drives.** A write to a set with full drives succeeds while the write
+  quorum holds; each full drive raises the object's parity by one, and heal
+  writes its part when it has room again.
+- **What earlier releases left behind.** Objects that failed to replicate (FTP and
+  SFTP uploads, multipart uploads with a `FULL_OBJECT` CRC32 or CRC32C checksum,
+  multipart objects written with a checksum before 2023-04) are sent again by the
+  scanner within one cycle; `mc replicate resync start` sends a bucket at once.
+  Buckets hidden after a pool expansion come back at the first start of aursu.21,
+  whose heal creates them on the newer pool.
+- **FTP with LDAP.** A session keeps its STS credentials; each command starts with
+  at least half their lifetime left, 30 minutes by default. A single transfer
+  longer than that can outlive them.
+- **Settings without effect** are named in a warning after the start banner:
+  `MINIO_REGION_NAME` (use `MINIO_SITE_REGION`), `MINIO_COMPRESS_EXTENSIONS` (use
+  `MINIO_COMPRESSION_EXTENSIONS`), `MINIO_SCANNER_DELAY`, `MINIO_CRAWLER_DELAY`,
+  `MINIO_SCANNER_MAX_WAIT`, `MINIO_CRAWLER_MAX_WAIT`, `MINIO_SCANNER_CYCLE` and
+  the stored `scanner delay`, `max_wait` and `cycle` (use `scanner speed`).
+  Replace those in `spec.env` and the configuration Secret.
+- **The console.** A session signed in before the upgrade is not renewed and ends
+  when its credentials expire; signing in again gives a renewable session. A
+  provider that sends no `id_token` on refresh gets sessions that are not renewed.
+- **Signature V2.** aursu.22 makes `api signature_v2=off` the default. If the
+  tenant's clients still need V2, set `api signature_v2=on` before that upgrade;
+  if they do not, set `off` now.
+- **The Operator** is not affected: it deletes no objects or buckets in a tenant,
+  adds no tiers and sets none of the settings above, and it signs with Signature
+  V4. The Kind suite runs on aursu.21, and its hotfix update moves a tenant from
+  aursu.20 to aursu.21. Nothing to change in the Tenant.
+- **The bundled `mc`** is unchanged, aursu.11.

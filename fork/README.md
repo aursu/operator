@@ -139,3 +139,4 @@ A release `v7.1.1-aursu.<N>` is a pull request, then a tag; the tag starts
 | 85 | [default MinIO image aursu.20](notes/85-default-minio-aursu20.md) |
 | 86 | [`--hosts-template` removed](notes/86-remove-hosts-template.md) |
 | 87 | [the sidecar exits 0 on SIGTERM](notes/87-sidecar-sigterm-exit.md) |
+| 88 | [default MinIO image aursu.21](notes/88-default-minio-aursu21.md) |
